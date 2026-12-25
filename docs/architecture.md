@@ -54,7 +54,7 @@ Hyper iOS keeps the **base idea of OneiOS** — run an iOS guest beside the runn
 
 | Path | Purpose | Present today? |
 | --- | --- | --- |
-| `bin/hyperios-launch` | Future executable entry point for the hosted runtime | **No** — switch refuses until staged |
+| `bin/hyperios-launch` | Future executable entry point for the iKernel runtime | **No** — switch refuses until staged |
 | `runtime/` | iKernel runtime binaries/libraries (iDroid `ikernel`, bridge helpers, `metal2vulkan`/Turnip libs as needed) | **No** |
 | `config/` | Runtime config derived from `profiles/host-xiaomi-15-dada.toml` (e.g. `ikernel.conf`) | **No** |
 | `image/manifest.json` + `image/…` | User-prepared iOS image set; Apple files come from Apple at the user's request and stay out of git | **No** |

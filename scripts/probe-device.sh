@@ -1,7 +1,7 @@
 #!/bin/sh
 # shellcheck disable=SC2012
 # SPDX-License-Identifier: MIT
-# Hyper iOS read-only device probe for Xiaomi 15 (dada) and nearby OneiOS-style hosts.
+# Hyper iOS read-only device probe for Xiaomi 15 (dada) and nearby OneOS/iOS-on-Android hosts.
 #
 # This script only reads: allowlisted Android properties, named /sys and /proc files,
 # directory listings, `wm size/density` and `service list`. It prints to stdout and

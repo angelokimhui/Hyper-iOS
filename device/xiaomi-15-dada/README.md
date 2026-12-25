@@ -37,5 +37,5 @@ It does **not** print serial numbers, IMEI/MEID, MAC addresses, IP addresses, SI
 - Actual touch axis ranges and orientation mapping.
 - AIDL interface versions for Wi-Fi supplicant, radio, Bluetooth and camera on Android 17 / HyperOS 4.
 - Mobile-data transport given `CONFIG_QRTR` is not set (only `/dev/qrtr-tun`, `/dev/smd*`, `/dev/smdcntl8` exist).
-- Audio amplifier (CS35L43 per HakiOS) and ADSP behaviour under a hosted runtime.
+- Audio amplifier (CS35L43 per HakiOS) and ADSP behaviour under the iKernel runtime.
 - Any iOS boot result: **none has been attempted by Hyper iOS yet**.

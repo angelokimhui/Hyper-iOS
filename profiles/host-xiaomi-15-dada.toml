@@ -15,6 +15,7 @@ name = "xiaomi-15-dada"
 label = "Xiaomi 15 (24129PN74G, dada, SM8750)"
 model_prefix = "24129PN74"        # [F] global model 24129PN74G; other regional suffixes are unverified
 models = ["24129PN74G"]           # [F]
+codename = "dada"                 # [F]
 devices = ["dada"]                # [F]
 product = "dada_global"           # [F]
 socs = ["SM8750"]                 # [F]
@@ -122,7 +123,7 @@ note = "GKI 6.6.118 android15-8, 4 KiB pages, 39-bit VA. Stock boot image is not
 
 [runtime]
 engine = "ikernel"                # only target: OneOS-style integration of iDroid's iKernel (userspace, no hypervisor)
-upstream = "tiann/iDroid v0.12.0 as rough reference; OneiOS-style stage/switch integration"
+upstream = "tiann/iDroid v0.12.0 iKernel; OneOS-style stage/switch integration following OneiOS's iKernel wiring"
 udmabuf_device = "/dev/udmabuf"   # [F] present, 64 MiB / 1024 runs
 no_hypervisor = true              # iKernel runs as native arm64 Linux processes; no Gunyah/KVM/XNU engine path
 status = "not staged"

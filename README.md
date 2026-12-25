@@ -83,7 +83,7 @@ All values below were read live on 2026-12-26 through the read-only probe; the f
  │  Hyper iOS app  ──►  /data/local/tmp/hyperios  (stage: bin, runtime, config, image, logs)       │
  │        │                       │                                                                 │
  │        ▼                       ▼                                                                 │
- │  read-only probe       hyperios-ctl.sh check  ──►  hosted launcher (not staged yet)             │
+ │  read-only probe       hyperios-ctl.sh check  ──►  iKernel launcher (not staged yet)            │
  │  + display UI          device + root + stage + runtime + image gate                             │
  └──────────────────────────────────────────────────────────────────────────────────────────────────┘
                                                                  │

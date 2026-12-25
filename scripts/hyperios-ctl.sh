@@ -173,7 +173,7 @@ cmd_check() {
     return 0
   fi
   say "verdict=not-ready failures=$_fails warnings=$_warns"
-  say "next=stage the hosted runtime in $STAGE (see docs/architecture.md); nothing was changed"
+  say "next=stage the iKernel runtime in $STAGE (see docs/architecture.md); nothing was changed"
   return 3
 }
 
@@ -253,7 +253,7 @@ usage: $0 <command>
   check                  Read-only preflight for Xiaomi 15 + stage + runtime + image
   probe                  Run the read-only device probe (prints to stdout)
   stage                  Create only $STAGE/{bin,runtime,config,image,logs,reports}
-  switch                 Run preflight, then exec the staged hosted launcher
+  switch                 Run preflight, then exec the staged iKernel launcher
   return                 SIGTERM the session pid recorded in $STAGE/logs/session.pid
   assert-safe-path PATH  Exit 0 only when PATH is inside the stage and safe
   version                Print the version
@@ -262,7 +262,7 @@ usage: $0 <command>
 Environment:
   HYPERIOS_STAGE                Override stage (requires HYPERIOS_ALLOW_CUSTOM_STAGE=1)
   HYPERIOS_ALLOW_CUSTOM_STAGE   Set to 1 to allow a non-default stage (tests only)
-  HYPERIOS_ENABLE_SWITCH        Set to 1 to arm the hosted launcher for switch
+  HYPERIOS_ENABLE_SWITCH        Set to 1 to arm the iKernel launcher for switch
   HYPERIOS_GETPROP              Alternate getprop command (offline tests)
 
 Safety: this tool never flashes, remounts, formats or writes /system, /vendor,

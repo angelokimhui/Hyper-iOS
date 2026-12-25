@@ -29,7 +29,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Hyper iOS: a OneiOS-style iOS handoff page for the Xiaomi 15 (dada).
+ * Hyper iOS: a OneOS-style iOS handoff page for the Xiaomi 15 (dada), powered by iDroid's iKernel.
  * No Samsung OneOS boot stack, no GSI flashing and no partition writes.
  */
 public class MainActivity extends Activity {
@@ -610,12 +610,12 @@ public class MainActivity extends Activity {
                     if (ready) {
                         title = "Ready to switch";
                         body = result.output
-                                + "\n\nA staged hosted runtime passed preflight. Launching it is the next milestone; "
+                                + "\n\nA staged iKernel runtime passed preflight. Launching it is the next milestone; "
                                 + "this build only validates the gate and never writes system partitions.";
                     } else {
                         title = "Not ready to switch";
                         body = result.output
-                                + "\n\nNothing was changed. Stage the hosted runtime in /data/local/tmp/hyperios first "
+                                + "\n\nNothing was changed. Stage the iDroid iKernel runtime in /data/local/tmp/hyperios first "
                                 + "(see docs/architecture.md).";
                     }
                 } else {
