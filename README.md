@@ -41,6 +41,8 @@ Read [docs/architecture.md](docs/architecture.md), [docs/hardware-handoff.md](do
 | Hyper iOS Android app | Java, zero external dependencies; built by GitHub Actions; signed with a public update-stable keystore |
 | CI + release workflows | [`.github/workflows/ci.yml`](.github/workflows/ci.yml), [`.github/workflows/release.yml`](.github/workflows/release.yml) |
 
+CI is path-filtered to save runner minutes: docs-only commits start no run, profile/device/test/workflow-only changes run the cheap checks, and the APK build job runs only when `app/**` or `scripts/**` changes (or on manual dispatch). Releases are built only from version tags `v*` or manual release dispatch.
+
 ### Not yet done (be honest)
 
 - **iOS runtime staging:** `hyperios-launch`, the iKernel binaries, their libraries and config are not in this repo or its releases.
