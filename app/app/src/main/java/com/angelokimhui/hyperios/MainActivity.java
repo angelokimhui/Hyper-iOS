@@ -487,10 +487,10 @@ public class MainActivity extends Activity {
         checkButton.setOnClickListener(v -> onCheckTapped());
         buttons.addView(checkButton);
 
-        probeButton = button("Run read-only probe", 13f, Color.WHITE,
-                new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                        new int[]{Color.parseColor("#0A84FF"), Color.parseColor("#2E9BFF")}));
-        probeButton.setCornerRadius(dp(14));
+        GradientDrawable probeBg = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                new int[]{Color.parseColor("#0A84FF"), Color.parseColor("#2E9BFF")});
+        probeBg.setCornerRadius(dp(14));
+        probeButton = button("Run read-only probe", 13f, Color.WHITE, probeBg);
         LinearLayout.LayoutParams rightLp = new LinearLayout.LayoutParams(0, dp(44), 1f);
         rightLp.leftMargin = dp(5);
         probeButton.setLayoutParams(rightLp);

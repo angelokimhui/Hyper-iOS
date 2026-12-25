@@ -11,7 +11,7 @@ VERSION="0.1.0"
 DEFAULT_STAGE="/data/local/tmp/hyperios"
 STAGE="${HYPERIOS_STAGE:-$DEFAULT_STAGE}"
 GETPROP="${HYPERIOS_GETPROP:-getprop}"
-SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 PATH="/system/bin:/system/xbin:/vendor/bin:/product/bin:/odm/bin:${PATH:-/usr/bin:/bin}"
 export PATH
 LC_ALL=C

@@ -46,10 +46,6 @@ android {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
-
-    androidResources {
-        // Keep the APK free of any image or runtime payload; scripts are copied in by syncScripts.
-    }
 }
 
 // Copy the canonical repository scripts into the APK assets so the app and the

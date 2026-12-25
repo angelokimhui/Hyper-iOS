@@ -4,7 +4,7 @@
 
 set -u
 
-ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 CTL="$ROOT/scripts/hyperios-ctl.sh"
 PROBE="$ROOT/scripts/probe-device.sh"
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/hyperios-test.XXXXXX")
@@ -75,7 +75,7 @@ check_contains "custom stage refusal explains override" "HYPERIOS_ALLOW_CUSTOM_S
 # 4. Stage writes only the six stage directories, never follows a symlink.
 out=$(sh "$CTL" stage 2>&1); rc=$?
 check_eq "stage init succeeds" "0" "$rc"
-dirs=$(cd "$STAGE" && ls -1 | sort | tr '\n' ' ')
+dirs=$(cd "$STAGE" && for d in *; do [ -d "$d" ] && printf '%s\n' "$d"; done | sort | tr '\n' ' ')
 check_eq "stage has only the expected dirs" "bin config image logs reports runtime " "$dirs"
 ln -s /system "$TMP/stage-link"
 out=$(HYPERIOS_STAGE="$TMP/stage-link" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$CTL" stage 2>&1); rc=$?

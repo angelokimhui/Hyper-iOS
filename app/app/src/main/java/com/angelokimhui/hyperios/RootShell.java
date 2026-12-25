@@ -31,15 +31,16 @@ final class RootShell {
     static boolean canRoot() {
         Process process = null;
         try {
-            process = new ProcessBuilder("su", "-c", "id -u").redirectErrorStream(true).start();
+            final Process p = new ProcessBuilder("su", "-c", "id -u").redirectErrorStream(true).start();
+            process = p;
             try {
-                process.getOutputStream().close();
+                p.getOutputStream().close();
             } catch (IOException ignored) {
                 // Already closed.
             }
-            StringBuilder out = new StringBuilder();
+            final StringBuilder out = new StringBuilder();
             Thread reader = new Thread(() -> {
-                try (InputStream in = process.getInputStream();
+                try (InputStream in = p.getInputStream();
                      BufferedReader br = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
                     String line;
                     while ((line = br.readLine()) != null) {
@@ -51,13 +52,13 @@ final class RootShell {
             });
             reader.setDaemon(true);
             reader.start();
-            boolean finished = process.waitFor(5, TimeUnit.SECONDS);
+            boolean finished = p.waitFor(5, TimeUnit.SECONDS);
             if (!finished) {
-                process.destroy();
+                p.destroy();
                 return false;
             }
             reader.join(500);
-            return process.exitValue() == 0 && "0".equals(out.toString().trim());
+            return p.exitValue() == 0 && "0".equals(out.toString().trim());
         } catch (Exception ignored) {
             return false;
         } finally {

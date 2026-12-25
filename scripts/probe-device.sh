@@ -8,6 +8,9 @@
 # Run it as root for the full picture, or unrooted for the public subset.
 
 set -u
+# Directory listings under /sys and /dev are flat, allowlisted node names; `ls` is
+# intentional here and safe for these kernel-generated names.
+# shellcheck disable=SC2012
 
 VERSION="0.1.0"
 GETPROP="${HYPERIOS_GETPROP:-getprop}"
@@ -190,7 +193,16 @@ if [ -r /proc/bus/input/devices ]; then
 fi
 
 section connectivity
-_ifaces=$(ls /sys/class/net 2>/dev/null | grep -vE '^(lo|sit0|ip6tnl0|ip6_vti0|ip_vti0|ip6gre0|gretap0|gre0|erspan0|ifb[0-9]*|dummy0|tunl0)$' | tr '\n' ' ' | sed 's/ *$//')
+_ifaces=""
+for _if in /sys/class/net/*; do
+  [ -e "$_if" ] || continue
+  _in=${_if##*/}
+  case "$_in" in
+    lo|sit0|ip6tnl0|ip6_vti0|ip_vti0|ip6gre0|gretap0|gre0|erspan0|ifb[0-9]*|dummy0|tunl0) continue ;;
+  esac
+  _ifaces="$_ifaces $_in"
+done
+_ifaces=${_ifaces# }
 say "net_ifaces=${_ifaces:-none}"
 say "wifi_phys=$(ls /sys/class/ieee80211 2>/dev/null | tr '\n' ' ' | sed 's/ *$//')"
 if [ -r /sys/class/ieee80211/phy0/device/uevent ]; then
@@ -238,6 +250,8 @@ done
 
 section storage
 _df=$(df -Pk /data 2>/dev/null | awk 'NR == 2 {print $2 " " $3 " " $4}')
+# Word splitting is wanted here: three numeric fields from df.
+# shellcheck disable=SC2086
 set -- $_df
 say "data_total_kb=${1:-?}"
 say "data_used_kb=${2:-?}"
