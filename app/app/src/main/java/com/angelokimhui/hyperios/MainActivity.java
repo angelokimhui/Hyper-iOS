@@ -21,7 +21,6 @@ import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
-import android.widget.Space;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -337,7 +336,7 @@ public class MainActivity extends Activity {
         page.addView(title);
 
         TextView subtitle = textView(
-                "A clean OneiOS-style iOS handoff for Xiaomi 15 — no Samsung boot stack, no GSI flashing, no partition writes.",
+                "A clean OneOS-style iOS handoff for Xiaomi 15, powered by iDroid's iKernel — no Samsung boot stack, no GSI flashing, no partition writes.",
                 13.5f, COL_TEXT_2, FONT);
         subtitle.setLineSpacing(0, 1.15f);
         subtitle.setLayoutParams(lpMargins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 6, 0, 16));
@@ -548,11 +547,13 @@ public class MainActivity extends Activity {
     }
 
     private void showDialog(String title, String message) {
-        new AlertDialog.Builder(this)
+        AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle(title)
                 .setMessage(message)
                 .setPositiveButton("OK", null)
-                .show();
+                .create();
+        dialog.show();
+        android.util.Log.i("HyperIOS", "dialog shown: " + title);
     }
 
     private void onProbeTapped() {
@@ -587,7 +588,7 @@ public class MainActivity extends Activity {
         runCheck(true, true);
     }
 
-    private void runCheck(boolean showDialog, boolean switchIntent) {
+    private void runCheck(boolean showResultDialog, boolean switchIntent) {
         setBusy(true, "check");
         setTerminal("$ sh hyperios-ctl.sh check\n\nChecking device profile, root, stage, runtime and image…");
         io.execute(() -> {
@@ -600,7 +601,7 @@ public class MainActivity extends Activity {
                 setTerminal(header + result.output);
                 setStageBadge(ready);
 
-                if (!showDialog) {
+                if (!showResultDialog) {
                     return;
                 }
                 String title;

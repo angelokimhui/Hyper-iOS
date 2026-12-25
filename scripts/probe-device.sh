@@ -1,4 +1,5 @@
 #!/bin/sh
+# shellcheck disable=SC2012
 # SPDX-License-Identifier: MIT
 # Hyper iOS read-only device probe for Xiaomi 15 (dada) and nearby OneiOS-style hosts.
 #
@@ -6,11 +7,9 @@
 # directory listings, `wm size/density` and `service list`. It prints to stdout and
 # never writes a file, property, sysfs node, partition or package state.
 # Run it as root for the full picture, or unrooted for the public subset.
+# (SC2012 disabled for this file: the `ls` calls list flat /sys and /dev node names.)
 
 set -u
-# Directory listings under /sys and /dev are flat, allowlisted node names; `ls` is
-# intentional here and safe for these kernel-generated names.
-# shellcheck disable=SC2012
 
 VERSION="0.1.0"
 GETPROP="${HYPERIOS_GETPROP:-getprop}"

@@ -8,7 +8,7 @@ A clean **OneOS-style iOS handoff for the Xiaomi 15 (`dada`)** powered by **iDro
 ![target](https://img.shields.io/badge/target-Xiaomi%2015%20%C2%B7%20dada%20%C2%B7%20SM8750-FF7A3D)
 
 > **Status: bring-up scaffold — iOS is not booting yet.**
-> This repository currently does four real things: it **probes the Xiaomi 15 read-only**, ships a **measured device profile**, builds the **Hyper iOS companion app**, and gates the switch behind a **stage-only safety contract**. The hosted runtime and image are **not bundled**; staging them and wiring the launcher is the next milestone. No performance, GPU, radio or boot claim is made for the Xiaomi 15 yet. See [What works today](#what-works-today).
+> This repository currently does four real things: it **probes the Xiaomi 15 read-only**, ships a **measured device profile**, builds the **Hyper iOS companion app**, and gates the switch behind a **stage-only safety contract**. The iKernel runtime and iOS image are **not bundled**; staging the reviewed iDroid iKernel package and wiring the launcher is the next milestone. No performance, GPU, radio or boot claim is made for the Xiaomi 15 yet. See [What works today](#what-works-today).
 
 ---
 
@@ -152,7 +152,7 @@ pm install -r app/app/build/outputs/apk/debug/app-debug.apk
 The app shows the measured device facts, the hardware bridge checklist, the locked-bootloader contract, a terminal, and two actions:
 
 - **Run read-only probe** — copies the canonical scripts from APK assets to app-private storage, runs `probe` through `su` if available (falling back to unrooted `sh`), saves the text under `files/reports/probe-latest.txt`, and shows it in the terminal.
-- **Check readiness / Switch to iOS** — runs `hyperios-ctl.sh check` through root and shows the gate output. Today the switch explains that the hosted runtime is not staged; nothing is written or launched.
+- **Check readiness / Switch to iOS** — runs `hyperios-ctl.sh check` through root and shows the gate output. Today the switch explains that the iKernel runtime is not staged; nothing is written or launched.
 
 The app requests **no** permissions (no INTERNET, storage, reboot, install-packages or secure-settings access).
 
