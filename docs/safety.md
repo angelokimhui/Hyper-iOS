@@ -30,14 +30,26 @@ Hyper iOS is built for a **locked-bootloader Xiaomi 15 with temporary KernelSU r
 - **Check readiness / Switch to iOS:** runs `sh hyperios-ctl.sh check` through root if available. Check is read-only. It reports missing runtime/image and displays a dialog explaining that staging is required. No launcher is bundled, so no process is started and nothing is written.
 - The app does **not** run `stage`, `switch`, or `return` from the UI in this release. Those remain explicit shell commands.
 
-## 4. What is NOT guaranteed
+## 4. On-device footprint (initial bring-up, 2026-12-26)
+
+During the first bring-up, the maintainer's test Xiaomi 15 was touched only in these user-space places:
+
+| Location | What it is | How to remove |
+| --- | --- | --- |
+| Installed app package `com.angelokimhui.hyperios` | Normal `/data/app` package install of the debug APK; not a system app | `pm uninstall com.angelokimhui.hyperios` (or Android Settings → Apps) |
+| `/data/user/0/com.angelokimhui.hyperios/files/` | App-private copies of `hyperios-ctl.sh` and `probe-device.sh`, plus `reports/probe-latest.txt` | Removed with the app uninstall |
+| `/data/local/tmp/hyperios/{bin,runtime,config,image,logs,reports}` | Empty stage directories created by `hyperios-ctl.sh stage` | `rm -rf /data/local/tmp/hyperios` |
+
+No file was written to `/system`, `/vendor`, `/product`, `/odm`, `/boot`, `/init_boot`, `/vendor_boot`, `/metadata`, `/data/adb`, or `/dev/block/*`; no partition was mounted rw, flashed or repartitioned; the bootloader remains locked. The repository's probe is read-only, and future on-device steps should be run only by the owner after reviewing them. Installing or launching the app, staging directories, or testing a future runtime is always optional and never automatic.
+
+## 5. What is NOT guaranteed
 
 - The policy lint and tests prove properties of **this repository's** scripts and app. They cannot inspect, sandbox or stop an arbitrary future `bin/hyperios-launch` binary. Only stage a runtime you built or obtained from a trusted source and reviewed.
 - `assert_safe_path` checks lexical paths and symlinked stage roots; it does not audit a runtime's internal file writes. On a locked-bootloader device, a root runtime could still write a block device if malicious or buggy.
 - `/data/local/tmp/hyperios` may be replaced or removed across reboots. Do not store the only copy of anything there.
 - The probe intentionally avoids serials/IMEI/MACs, but device-specific filesystem/hardware facts (model, firmware, kernel, node names) are still shared when you paste a report. Review before posting publicly.
 
-## 5. If something goes wrong
+## 6. If something goes wrong
 
 - If a future hosted session hangs: hold **Volume Up + Volume Down** (as planned by the runtime) or run `su -c 'sh scripts/hyperios-ctl.sh return'`; if the session does not exit, force-stop the app / kill the runtime process by its recorded PID. Do not reboot into fastboot or attempt partition repair on a locked bootloader.
 - If root disappears after reboot: nothing in the system was modified by this repository's scripts; re-run the probe after root is available again.
