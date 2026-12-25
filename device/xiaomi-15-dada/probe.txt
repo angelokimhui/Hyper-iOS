@@ -1,0 +1,184 @@
+hyper-ios-probe version=0.1.0
+generated_utc=2026-12-25T23:39:02Z
+uid=0
+
+--- identity ---
+ro.product.model=24129PN74G
+ro.product.device=dada
+ro.product.name=dada_global
+ro.product.brand=Xiaomi
+ro.product.manufacturer=Xiaomi
+ro.product.board=sun
+ro.board.platform=sun
+ro.soc.model=SM8750
+ro.soc.manufacturer=QTI
+ro.boot.hardware=qcom
+
+--- firmware ---
+ro.build.version.release=17
+ro.build.version.sdk=37
+ro.build.version.security_patch=2026-11-01
+ro.build.display.id=CP2A.260605.016
+ro.build.fingerprint=Xiaomi/dada_global/dada:17/CP2A.260605.016/OS4.0.1.0.XOCMIXM:user/release-keys
+ro.miui.ui.version.name=V816
+ro.mi.os.version.name=OS4.0
+ro.mi.os.version.incremental=OS4.0.1.0.XOCMIXM
+ro.miui.build.region=global
+
+--- boot ---
+ro.boot.verifiedbootstate=green
+ro.boot.flash.locked=1
+ro.boot.vbmeta.device_state=locked
+ro.boot.slot_suffix=_b
+ro.boot.dynamic_partitions=true
+root_context=u:r:ksu:s0
+selinux_enforce=1
+
+--- cpu ---
+cpu[0] capacity=792 min_khz=384000 max_khz=3532800
+cpu[1] capacity=792 min_khz=384000 max_khz=3532800
+cpu[2] capacity=792 min_khz=384000 max_khz=3532800
+cpu[3] capacity=792 min_khz=384000 max_khz=3532800
+cpu[4] capacity=792 min_khz=384000 max_khz=3532800
+cpu[5] capacity=792 min_khz=384000 max_khz=3532800
+cpu[6] capacity=1024 min_khz=1017600 max_khz=4320000
+cpu[7] capacity=1024 min_khz=1017600 max_khz=4320000
+ncpu=8
+isa_features=fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp cpuid asimdrdm jscvt fcma lrcpc dcpop sha3 sm3 sm4 asimddp sha512 asimdfhm dit uscat ilrcpc flagm ssbs sb paca pacg dcpodp flagm2 frint i8mm bf16 rng bti ecv afp rpres
+cpu_ids=CPU architecture=8 CPU implementer=0x51 CPU part=0x001 CPU variant=0x3 CPU variant=0x4
+
+--- memory ---
+mem_MemTotal_kb=11388360
+mem_MemAvailable_kb=4718520
+mem_MemFree_kb=197008
+mem_SwapTotal_kb=12582908
+mem_SwapFree_kb=10815680
+
+--- kernel ---
+kernel=Linux 6.6.118-android15-8-g0908354dac1b-ab16143355-4k aarch64
+kernel_version=#1 SMP PREEMPT Thu Aug 20 09:40:32 UTC 2026
+page_size=4096
+node /proc/kallsyms=present
+node /sys/kernel/btf/vmlinux=present
+node /proc/config.gz=present
+config_BPF_SYSCALL=y
+config_BPF_JIT=y
+config_CGROUPS=y
+config_MEMCG=y
+config_IO_URING=y
+config_KALLSYMS_ALL=y
+config_ARM64_PTR_AUTH=y
+config_ARM64_PTR_AUTH_KERNEL=y
+config_ARM64_MTE=y
+config_RANDOMIZE_BASE=y
+config_KVM=y
+config_SECCOMP=y
+config_SECCOMP_FILTER=y
+config_ZSMALLOC=m
+config_USERFAULTFD=y
+config_ZRAM=m
+config_INPUT_EVDEV=y
+config_UHID=y
+config_USB_CONFIGFS=y
+config_UDMABUF=y
+config_DMABUF_HEAPS=y
+config_GUNYAH=y
+config_ANDROID_BINDERFS=y
+config_EXT4_FS=y
+config_F2FS_FS=y
+config_FUSE_FS=y
+config_OVERLAY_FS=y
+config_EROFS_FS=y
+config_SECURITY_SELINUX=y
+config_DEBUG_INFO=y
+
+--- virtualization ---
+node /dev/gunyah=present
+node /dev/kvm=missing
+node /dev/udmabuf=present
+node /dev/dma_heap/system=present
+node /dev/binderfs/binder=present
+node /dev/uhid=present
+node /dev/uinput=present
+node /dev/ashmem=present
+node /dev/vhost-vsock=present
+
+--- gpu ---
+node /dev/kgsl-3d0=present
+node /dev/dri/renderD128=present
+node /dev/dri/card0=present
+gpu_model=Adreno830v2
+gpuclk_hz=222000000
+gpu_maxclk_hz=1100000000
+gpu_busy=1 %
+gpu_governor=msm-adreno-tz
+gpu_freqs_hz=1100000000 1050000000 967000000 900000000 832000000 734000000 660000000 607000000 525000000 443000000 389000000 342000000 222000000 160000000
+udmabuf_size_limit_mb=64
+udmabuf_list_limit=1024
+dri_render_driver=msm_drm
+
+--- display ---
+connector=card0-DSI-1 status=connected enabled=enabled connector_id=67
+modes=1200x2670x120cmd 1200x2670x120cmd@120x1auto 1200x2670x120cmd@120x10idle 1200x2670x120cmd@120x1idle 1200x2670x120cmd@120x10auto 1200x2670x120cmd@120x127test 1200x2670x90cmd 1200x2670x60cmd 1200x2670x40cmd 1200x2670x30cmd 1200x2670x24cmd
+backlight=panel0-backlight max=8191 current=99
+wm_size=Physical size: 1200x2670
+wm_density=Physical density: 520
+
+--- input ---
+input name="gpio-keys" handlers="event0 cpufreq xiaomitouch " prop=0 ev=3 abs= key=8000000000000 0 ff=
+input name="pmic_pwrkey" handlers="event1 cpufreq xiaomitouch " prop=0 ev=3 abs= key=10000000000000 0 ff=
+input name="pmic_resin" handlers="event2 cpufreq xiaomitouch " prop=0 ev=3 abs= key=4000000000000 0 ff=
+input name="pmic_pwrkey_bark" handlers="event3 cpufreq xiaomitouch " prop=0 ev=3 abs= key=10000000000000 0 ff=
+input name="pmic_pwrkey_resin_bark" handlers="event4 cpufreq xiaomitouch " prop=0 ev=3 abs= key=10000000000000 0 ff=
+input name="uinput-xiaomi" handlers="event5 cpufreq xiaomitouch " prop=0 ev=3 abs= key=4000000000000 0 40000800 10004000000000 0 ff=
+input name="qcom-hv-haptics" handlers="event6 " prop=0 ev=200001 abs= key= ff=120070000 0
+input name="Xiaomi_Touch_Input_0" handlers="event7 cpufreq xiaomitouch xiaomifp kgsl sde " prop=2 ev=b abs=263800000000000 key=400000420 0 0 8000 0 0 ff=
+input name="sun-mtp-snd-card Headset Jack" handlers="event8 " prop=0 ev=21 abs= key= ff=
+input name="sun-mtp-snd-card Button Jack" handlers="event9 cpufreq xiaomitouch " prop=0 ev=3 abs= key=3e 400000000 0 0 0 ff=
+input name="Generic Xiaomi Type-C Earphones" handlers="event10 cpufreq xiaomitouch " prop=0 ev=13 abs= key=40 0 0 0 0 0 0 3800000800 e000000000000 0 ff=
+
+--- connectivity ---
+net_ifaces=p2p0 r_rmnet_data0 r_rmnet_data1 r_rmnet_data2 r_rmnet_data3 rmnet_data0 rmnet_data1 rmnet_data2 rmnet_ipa0 wifi-aware0 wlan0
+wifi_phys=phy0
+wifi_driver=cnss_pci
+wifi_pci_id=17CB:110E
+node /dev/wlan=present
+bt_sysfs=
+rfkill_names=bt_power phy0
+node /dev/rfkill=present
+qrtr_nodes=/dev/qrtr-tun
+modem_smd=/dev/smd11 /dev/smd7 /dev/smd8 /dev/smdcntl8
+hal_services=android.hardware.ICameraService android.hardware.ICameraServiceProxy android.hardware.IConsumerIrService android.hardware.ISensorPrivacyManager android.hardware.audio.core.IConfig android.hardware.audio.core.IModule android.hardware.audio.effect.IFactory android.hardware.biometrics.IAuthService android.hardware.biometrics.IBiometricService android.hardware.biometrics.face.IFace android.hardware.biometrics.fingerprint.IFingerprint android.hardware.bluetooth.IBluetoothHci android.hardware.bluetooth.audio.IBluetoothAudioProviderFactory android.hardware.bluetooth.finder.IBluetoothFinder android.hardware.bluetooth.lmp_event.IBluetoothLmpEvent android.hardware.boot.IBootControl android.hardware.camera.provider.ICameraProvider android.hardware.cas.IMediaCasService android.hardware.contexthub.IContextHub android.hardware.devicestate.IDeviceStateManager android.hardware.display.IColorDisplayManager android.hardware.display.IDisplayManager android.hardware.drm.IDrmFactory android.hardware.face.IFaceService android.hardware.fingerprint.IFingerprintService android.hardware.gatekeeper.IGatekeeper android.hardware.gnss.IGnss android.hardware.graphics.allocator.IAllocator android.hardware.graphics.composer3.IComposer android.hardware.health.IHealth android.hardware.input.IInputManager android.hardware.ir.IConsumerIr android.hardware.light.ILights android.hardware.lights.ILightsManager android.hardware.location.IContextHubService android.hardware.media.c2.IComponentStore android.hardware.memtrack.IMemtrack android.hardware.nfc.INfc android.hardware.power.IPower android.hardware.radio.config.IRadioConfig android.hardware.radio.data.IRadioData android.hardware.radio.messaging.IRadioMessaging android.hardware.radio.modem.IRadioModem android.hardware.radio.network.IRadioNetwork android.hardware.radio.sap.ISap android.hardware.radio.sim.IRadioSim android.hardware.radio.voice.IRadioVoice android.hardware.secure_element.ISecureElement android.hardware.security.keymint.IKeyMintDevice android.hardware.security.keymint.IRemotelyProvisionedComponent android.hardware.security.secureclock.ISecureClock android.hardware.security.sharedsecret.ISharedSecret android.hardware.sensors.ISensors android.hardware.serial.ISerialManager android.hardware.soundtrigger3.ISoundTriggerHw android.hardware.tetheroffload.IOffload android.hardware.thermal.IThermal android.hardware.usb.IUsb android.hardware.usb.IUsbManager android.hardware.usb.gadget.IUsbGadget android.hardware.vibrator.IVibrator android.hardware.weaver.IWeaver android.hardware.wifi.IWifi android.hardware.wifi.supplicant.ISupplicant
+
+--- audio_camera ---
+asound_cards= 0 [sunmtpsndcard ]: sun-mtp-snd-car - sun-mtp-snd-card sun-mtp-snd-card 1 [Earphones ]: USB-Audio - Xiaomi Type-C Earphones Generic Xiaomi Type-C Earphones at usb-xhci-hcd.1.auto-1, full speed 
+snd_nodes=66
+video_nodes=4
+media_nodes=3
+
+--- power_thermal ---
+power name=battery type=Battery capacity=30 status=Discharging
+battery temp_tenths_c=357 voltage_uv=3731000 current_ua=692000 health=Good
+power name=ucsi-source-psy-soc:qcom,pmic_glink:qcom,ucsi1 type=USB capacity= status=
+power name=usb type=Unknown capacity= status=
+power name=wireless type=Wireless capacity= status=
+thermal_zones=88
+thermal_types=aoss-0,aoss-1,aoss-2,aoss-3,battery,camera-0,camera-1,charger_therm0,conn_therm,conn_therm2,cpu-0-0-0,cpu-0-0-1,cpu-0-1-0,cpu-0-1-1,cpu-0-2-0,cpu-0-2-1,cpu-0-3-0,cpu-0-3-1,cpu-0-4-0,cpu-0-4-1,cpu-0-5-0,cpu-0-5-1,cpu-1-0-0,cpu-1-0-1,cpu-1-1-0,cpu-1-1-1,cpu_therm,cpuss-0-0,cpuss-0-1,cpuss-1-0,cpuss-1-1,ddr,display_therm,flash_therm,gpuss-0,gpuss-1,gpuss-2,gpuss-3,gpuss-4,gpuss-5,gpuss-6,gpuss-7,mdmss-0,mdmss-1,mdmss-2,mdmss-3,mmw0,mmw1,mmw2,mmw3,mmw_ific0,nsphmx-0,nsphmx-1,nsphmx-2,nsphmx-3,nsphvx-0,nsphvx-1,nsphvx-2,pa_therm0,pa_therm1,pm8010m_tz,pm8550-bcl-lvl0,pm8550-bcl-lvl1,pm8550-bcl-lvl2,pm8550_tz,pm8550ve_d_tz,pm8550ve_f_tz,pm8550ve_g_tz,pm8550ve_i_tz,pm8550vs_j_tz,pmih010x-bcl-lvl0,pmih010x-bcl-lvl1,pmih010x-bcl-lvl2,pmih010x-ibat-lvl0,pmih010x-ibat-lvl1,pmih010x_lite_tz,pmih010x_tz,pmr735d_tz,quiet_therm,sdr0,sdr0_pa,socd,vbat,video,wifi_therm,wireless,wireless_therm,xo-therm
+typec=port0 data_role=[host] device power_role=[source] sink
+typec=port0-partner data_role= power_role=
+
+--- storage ---
+data_total_kb=501567468
+data_used_kb=89306160
+data_avail_kb=412261308
+block_by_name_count=142
+block_by_name=ALIGN_TO_128K_1 ALIGN_TO_128K_2 abl_a abl_b aop_a aop_b aop_config_a aop_config_b apdp apdpb bk01 bk03 bk04 bk05 bk07 bk51 blackbox bluetooth_a bluetooth_b boot_a boot_b cdt charger connsec countrycode_a countrycode_b cpucp_a cpucp_b cpucp_dtb_a cpucp_dtb_b dbg ddr devcfg_a devcfg_b devinfo dpm dsp_a dsp_b dtbo_a dtbo_b featenabler_a featenabler_b ffu frp fsc fsg gsort hyp_a hyp_b idmanager_a idmanager_b imagefv_a imagefv_b init_boot_a init_boot_b keymaster_a keymaster_b keystore logfs mbnconfig mdcompress mem metadata misc modem_a modem_b modemfirmware_a modemfirmware_b modemst1 modemst2 mtdblk multiimgoem_a multiimgoem_b multiimgqti_a multiimgqti_b oops opconfig opcust pdp_a pdp_b pdp_cdb_a pdp_cdb_b persist pvmfw_a pvmfw_b qmcs qupfw_a qupfw_b qweslicstore_a qweslicstore_b rawdump recovery_a recovery_b rescue sda sdb sdc sdd sde sdf secdata secinfo shrm_a shrm_b soccp_dcd_a soccp_dcd_b soccp_debug_a soccp_debug_b spunvm spuservice_a spuservice_b ssd storsec super switch toolsfv tz_a tz_b tzsc uefi_a uefi_b uefisecapp_a uefisecapp_b uefivarstore userdata vbmeta_a vbmeta_b vbmeta_system_a vbmeta_system_b vendor_boot_a vendor_boot_b vm-bootsys_a vm-bootsys_b vm-persist xbl_a xbl_b xbl_config_a xbl_config_b xbl_ramdump_a xbl_ramdump_b xbl_sc_logs xbl_sc_test_mode
+
+--- mounts ---
+mount /metadata fstype=f2fs mode=rw
+mount /product fstype=erofs mode=ro
+mount /vendor fstype=erofs mode=ro
+mount /odm fstype=erofs mode=ro
+mount /data fstype=f2fs mode=rw
+
+probe=done

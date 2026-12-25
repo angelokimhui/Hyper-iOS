@@ -1,0 +1,69 @@
+plugins {
+    id 'com.android.application'
+}
+
+def repoRoot = rootProject.projectDir.parentFile
+def generatedAssetsDir = layout.buildDirectory.dir('generated/hyperiosAssets')
+def buildVersionName = (findProperty('versionName') ?: '0.1.0').toString()
+
+android {
+    namespace 'com.angelokimhui.hyperios'
+    compileSdk 35
+    buildToolsVersion '35.0.0'
+
+    defaultConfig {
+        applicationId 'com.angelokimhui.hyperios'
+        minSdk 29
+        targetSdk 35
+        versionCode 1
+        versionName buildVersionName
+    }
+
+    signingConfigs {
+        // A public, non-secret keystore so every CI build and local build shares one
+        // signature and can update the previous install. It protects no secrets.
+        release {
+            storeFile rootProject.file('keystore/hyper-ios-public.jks')
+            storePassword 'hyperios-public'
+            keyAlias 'hyperios'
+            keyPassword 'hyperios-public'
+        }
+    }
+
+    buildTypes {
+        debug {
+            signingConfig signingConfigs.release
+        }
+        release {
+            minifyEnabled false
+            shrinkResources false
+            signingConfig signingConfigs.release
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    androidResources {
+        // Keep the APK free of any image or runtime payload; scripts are copied in by syncScripts.
+    }
+}
+
+// Copy the canonical repository scripts into the APK assets so the app and the
+// Termux workflow can never drift apart.
+def syncScripts = tasks.register('syncScripts', Copy) {
+    from(new File(repoRoot, 'scripts')) {
+        include 'hyperios-ctl.sh', 'probe-device.sh'
+        into 'scripts'
+    }
+    into generatedAssetsDir
+}
+
+android.sourceSets.main.assets.srcDirs += [generatedAssetsDir.get().asFile]
+
+tasks.named('preBuild').configure {
+    dependsOn syncScripts
+}

@@ -1,0 +1,166 @@
+# Host profile for Hyper iOS on the Xiaomi 15 (dada, SM8750 "sun").
+# This is a measured hardware record, not an Apple IPSW profile and not Boot
+# configuration read by a runtime yet. Every [F] value was read on 2026-12-26
+# from the live device through scripts/probe-device.sh (device/xiaomi-15-dada/probe.txt).
+#
+# Hard constraint: the test phone has a LOCKED bootloader and temporary KernelSU
+# root. Nothing in this profile authorises flashing, remounting or writing a
+# system, vendor, boot or block-device partition. The staged runtime lives only
+# under /data/local/tmp/hyperios.
+
+schema = 1
+
+[host]
+name = "xiaomi-15-dada"
+label = "Xiaomi 15 (24129PN74G, dada, SM8750)"
+model_prefix = "24129PN74"        # [F] global model 24129PN74G; other regional suffixes are unverified
+models = ["24129PN74G"]           # [F]
+devices = ["dada"]                # [F]
+product = "dada_global"           # [F]
+socs = ["SM8750"]                 # [F]
+platforms = ["sun"]               # [F]
+form = "bar"
+root = "KernelSU temporary root (uid=0, context u:r:ksu:s0)" # [F]
+bootloader = "locked (verifiedbootstate=green, flash.locked=1, vbmeta.device_state=locked)" # [F]
+takeover = false                  # stay hosted; never grab HyperOS display/input in this phase
+base_reference = "OneiOS galaxy-s25 (same SM8750 / Adreno 830 family) for bridge/Metal facts only; UI is OneOS-style and runtime target is iDroid's iKernel"
+status = "probe-complete, runtime-not-staged, iOS-not-booted"
+
+[firmware]
+android = "17"                    # [F] SDK 37
+hyperos = "OS4.0.1.0.XOCMIXM"     # [F] HyperOS 4.0, MIUI V816
+display_id = "CP2A.260605.016"    # [F]
+fingerprint = "Xiaomi/dada_global/dada:17/CP2A.260605.016/OS4.0.1.0.XOCMIXM:user/release-keys" # [F]
+security_patch = "2026-11-01"     # [F]
+region = "global"                 # [F]
+slot = "_b"                       # [F] A/B dynamic partitions
+kernel = "6.6.118-android15-8-g0908354dac1b-ab16143355-4k" # [F]
+kernel_config = "/proc/config.gz readable"
+
+[cpu]
+# [F] Qualcomm Oryon, implementer 0x51, part 0x001, CPU architecture 8.
+# 6 performance cores + 2 prime cores, no little cores, no SVE/SME on the cores
+# (kernel CONFIG_ARM64_SVE=y is only kernel support).
+nvcpu_default = 8
+perf_cpus = "0-5"
+perf_capacity = 792
+perf_freqs_khz = "384000 556800 748800 960000 1152000 1363200 1555200 1785600 1996800 2227200 2400000 2745600 2918400 3072000 3321600 3532800"
+prime_cpus = "6-7"
+prime_capacity = 1024
+prime_freqs_khz = "1017600 1209600 1401600 1689600 1958400 2246400 2438400 2649600 2841600 3072000 3283200 3513600 3801600 4089600 4204800 4320000"
+isa = "armv8.3+ (Oryon)"
+features = "fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp cpuid asimdrdm jscvt fcma lrcpc dcpop sha3 sm3 sm4 asimddp sha512 asimdfhm dit uscat ilrcpc flagm ssbs sb paca pacg dcpodp flagm2 frint i8mm bf16 rng bti ecv afp rpres"
+pac = true                        # [F] paca/pacg present
+lse = true                        # [F] atomics present
+rcpc = true                       # [F] lrcpc/ilrcpc present
+bti = true                        # [F]
+sve = false                       # [F] absent from /proc/cpuinfo Features
+note = "OneiOS's SM8750 Oryon rule applies: all cores are P-class, slowest cores are lent as E vCPUs. Capacities are 792/1024 on this firmware."
+
+[memory]
+mem_total_kb = 11388360           # [F] about 10.9 GiB
+swap_total_kb = 12582908          # [F] 12 GiB zram (zram0 disksize 12884901888)
+zram_gib = 12                     # [F]
+ram = "auto"
+note = "12 GB retail configuration exposed as 10.9 GiB MemTotal. Runtime must keep HyperOS return headroom; never lock all RAM."
+
+[gpu]
+chip_name = "Adreno 830"          # [F] Qualcomm Adreno 830 v2
+gpu_model = "Adreno830v2"         # [F] /sys/class/kgsl/kgsl-3d0/gpu_model
+kgsl_device = "/dev/kgsl-3d0"     # [F]
+dri_render_node = "/dev/dri/renderD128" # [F]
+dri_driver = "msm_drm"            # [F]
+max_clock_hz = 1100000000         # [F] max_gpuclk
+freqs_hz = "1100000000 1050000000 967000000 900000000 832000000 734000000 660000000 607000000 525000000 443000000 389000000 342000000 222000000 160000000"
+udmabuf = true                    # [F] /dev/udmabuf, 64 MiB size_limit_mb, list_limit 1024
+dmabuf_heaps = true               # [F] /dev/dma_heap/system
+backend = "auto"
+path = "virtio-gpu 3D -> drm2kgsl -> KGSL (candidate SM8750 stack from OneiOS; not yet booted here)"
+status = "probe-only"
+metal_note = "HakiOS dada and OneiOS s25 both target Adreno 830 with Turnip + metal2vulkan; Android Hosted path needs udmabuf (present)."
+astc = 0
+
+[display]
+native_resolution = "1200x2670"   # [F] physical 1200x2670, density 520 dpi
+refresh_hz = 120                  # [F]
+drm_cmd_mode = "1200x2670x120cmd" # [F] /sys/class/drm/card0-DSI-1/modes
+modes = "1200x2670x{120,90,60,40,30,24}xcmd" # [F]
+connector = "card0-DSI-1"         # [F]
+connector_id = 67                 # [F]
+density_dpi = 520                 # [F]
+scale = 3                         # candidate: 400x890 pt, close to a modern iPhone Pro panel; unverified
+fallback = "1200x2670@120"
+backlight_node = "/sys/class/backlight/panel0-backlight" # [F]
+backlight_max = 8191              # [F]
+note = "Panel is DSI command mode on msm_drm/SDE. KMS scanout must be verified before any 3D claim."
+
+[input]
+touch = "Xiaomi_Touch_Input_0 (event7; prop=2 INPUT_PROP_DIRECT; EV=b; ABS=263800000000000)" # [F]
+haptics = "qcom-hv-haptics (event6; EV=200001; FF=120070000 0)" # [F]
+keys = "gpio-keys (event0), pmic_pwrkey (event1), pmic_resin (event2)" # [F]
+never_grab = "gpio-keys, pmic_pwrkey, pmic_resin, pmic_pwrkey_bark, pmic_pwrkey_resin_bark" # [F]
+aux_input = "uinput-xiaomi (event5); sun-mtp-snd-card Headset/Button Jack (event8/9); USB Type-C Earphones (event10)" # [F]
+
+[kernel]
+page_size = 4096                  # [F] CONFIG_ARM64_4K_PAGES=y
+va_bits = 39                      # [F] CONFIG_ARM64_VA_BITS=39
+pa_bits = 48                      # [F]
+ptr_auth = true                   # [F] CONFIG_ARM64_PTR_AUTH[_KERNEL]=y
+mte = true                        # [F] CONFIG_ARM64_MTE=y
+seccomp = true                    # [F] CONFIG_SECCOMP[_FILTER]=y
+userfaultfd = true                # [F]
+bpf_jit = true                    # [F]
+udmabuf = true                    # [F]
+dmabuf_heaps = true               # [F]
+binderfs = true                   # [F]
+selinux = true                    # [F] enforcing
+kallsyms = true                   # [F] CONFIG_KALLSYMS_ALL=y
+btf = true                        # [F] /sys/kernel/btf/vmlinux
+modules = true                    # [F]
+config_gz = true                  # [F] /proc/config.gz readable
+note = "GKI 6.6.118 android15-8, 4 KiB pages, 39-bit VA. Stock boot image is not modified or repacked."
+
+[runtime]
+engine = "ikernel"                # only target: OneOS-style integration of iDroid's iKernel (userspace, no hypervisor)
+upstream = "tiann/iDroid v0.12.0 as rough reference; OneiOS-style stage/switch integration"
+udmabuf_device = "/dev/udmabuf"   # [F] present, 64 MiB / 1024 runs
+no_hypervisor = true              # iKernel runs as native arm64 Linux processes; no Gunyah/KVM/XNU engine path
+status = "not staged"
+
+[peripherals]
+wifi = "wlan0, p2p0, wifi-aware0; /dev/wlan; /sys/class/ieee80211/phy0; cnss_pci; PCI_ID 17CB:110E" # [F]
+wifi_hal = "android.hardware.wifi.IWifi/default, android.hardware.wifi.supplicant.ISupplicant/default" # [F]
+bluetooth = "android.hardware.bluetooth.IBluetoothHci/default; rfkill bt_power; /dev/rfkill; sysfs bluetooth empty" # [F]
+bluetooth_audio = "android.hardware.bluetooth.audio.IBluetoothAudioProviderFactory/default" # [F]
+radio = "rmnet_data0/1/2, rmnet_ipa0, r_rmnet_data0..3; /dev/smdcntl8, /dev/smd7/8/11; /dev/qrtr-tun; AIDL radio slot1+slot2; CONFIG_QRTR is not set" # [F]
+audio = "ALSA card 0 sun-mtp-snd-card, 66 /dev/snd nodes; Android audio.core IModule AIDL; speakers via CS35L43 per HakiOS dada (not re-verified here)" # [F]/[U]
+camera = "android.hardware.camera.provider.ICameraProvider/vendor_qti/0; /dev/video0,1,32,33; /dev/media0..2" # [F]
+gnss = "android.hardware.gnss.IGnss/default" # [F]
+sensors = "android.hardware.sensors.ISensors/default; /sys/class/sensors not present" # [F]
+vibrator = "android.hardware.vibrator.IVibrator/default + /vibratorfeature; qcom-hv-haptics input event6" # [F]
+nfc = "android.hardware.nfc.INfc/default; /dev/st21nfc, /dev/st54spi_gpio" # [F]
+power = "power_supply: battery, usb, wireless, ucsi-source-psy; 88 thermal zones" # [F]
+usb = "typec port0 (data_role [host] device, power_role [source] sink); android.hardware.usb.IUsb/default + IUsbGadget/default" # [F]
+display_hal = "android.hardware.graphics.composer3.IComposer/default; android.hardware.graphics.allocator.IAllocator/default" # [F]
+keymaster = "android.hardware.security.keymint.IKeyMintDevice (AIDL); gatekeeper/weaver AIDL present" # [F]
+
+[treble]
+abi = "aidl-vintf"
+hw_backend = "treble"
+hw_backend_fallback = 1
+note = "All listed HALs are AIDL services; no HIDL-only fallback expected on Android 17 / HyperOS 4."
+
+[switch]
+stage = "/data/local/tmp/hyperios"
+session_abi = 1
+runtime_required = ["bin/hyperios-launch", "runtime/", "image/manifest.json"]
+launch_gate = "HYPERIOS_ENABLE_SWITCH=1"
+no_flash = true
+no_partition_writes = true
+
+[probe]
+script = "scripts/probe-device.sh"
+version = "0.1.0"
+date_utc = "2026-12-25T23:36:56Z"
+raw = "device/xiaomi-15-dada/probe.txt"
+facts = "device/xiaomi-15-dada/facts.json"

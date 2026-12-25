@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg">#090A0F</color>
+    <color name="icon_bg">#0B0D14</color>
+    <color name="text_primary">#F5F7FA</color>
+    <color name="text_secondary">#A7ADBD</color>
+    <color name="accent_ios">#0A84FF</color>
+    <color name="accent_orange">#FF7A3D</color>
+</resources>

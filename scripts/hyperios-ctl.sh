@@ -1,0 +1,290 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Hyper iOS control script: read-only preflight, probe, stage directories and a
+# guarded switch hook. It never flashes, remounts or writes a system partition.
+#
+# Exit codes: 0 ok, 2 usage/policy refusal, 3 not ready, 4 switch disabled.
+
+set -u
+
+VERSION="0.1.0"
+DEFAULT_STAGE="/data/local/tmp/hyperios"
+STAGE="${HYPERIOS_STAGE:-$DEFAULT_STAGE}"
+GETPROP="${HYPERIOS_GETPROP:-getprop}"
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+PATH="/system/bin:/system/xbin:/vendor/bin:/product/bin:/odm/bin:${PATH:-/usr/bin:/bin}"
+export PATH
+LC_ALL=C
+export LC_ALL
+
+say() { printf '%s\n' "$*"; }
+refuse() { printf 'hyperios-ctl: refused: %s\n' "$*" >&2; exit 2; }
+prop_val() { "$GETPROP" "$1" 2>/dev/null || true; }
+read_kb() {
+  [ -r "$1" ] || return 0
+  awk -v k="$2:" '$1 == k {print $2; exit}' "$1" 2>/dev/null
+}
+
+# Canonical safety rules shared by every write path. Only the stage directory is
+# writable by this tool; system, boot, vendor and block-device paths are refused.
+validate_stage() {
+  case "$STAGE" in
+    "") refuse "empty stage path" ;;
+    /*) ;;
+    *) refuse "stage must be an absolute path" ;;
+  esac
+  while [ "${STAGE%/}" != "$STAGE" ] && [ "$STAGE" != "/" ]; do
+    STAGE=${STAGE%/}
+  done
+  case "/$STAGE/" in
+    *"/../"*|*"/./"*) refuse "stage path must not contain . or .." ;;
+  esac
+  if [ "$STAGE" != "$DEFAULT_STAGE" ]; then
+    [ "${HYPERIOS_ALLOW_CUSTOM_STAGE:-0}" = "1" ] || refuse "custom stage requires HYPERIOS_ALLOW_CUSTOM_STAGE=1 (default: $DEFAULT_STAGE)"
+  fi
+  case "$STAGE" in
+    /|/system|/system/*|/vendor|/vendor/*|/product|/product/*|/odm|/odm/*|/boot|/boot/*|/init_boot|/init_boot/*|/vendor_boot|/vendor_boot/*|/dev|/dev/*|/proc|/proc/*|/sys|/sys/*|/apex|/apex/*|/metadata|/metadata/*|/data/misc|/data/misc/*|/data/adb|/data/adb/*|/data/system|/data/system/*|/data/app|/data/app/*|/data/dalvik-cache|/data/dalvik-cache/*)
+      refuse "stage may not point at a system, boot or device path: $STAGE" ;;
+  esac
+  if [ -L "$STAGE" ]; then
+    refuse "stage must not be a symlink: $STAGE"
+  fi
+}
+
+assert_safe_path() {
+  _p=$1
+  case "$_p" in
+    "") refuse "empty path" ;;
+    /*) ;;
+    *) refuse "path must be absolute: $_p" ;;
+  esac
+  case "/$_p/" in
+    *"/../"*|*"/./"*) refuse "path must not contain . or ..: $_p" ;;
+  esac
+  case "$_p" in
+    "$STAGE"|"$STAGE"/*) ;;
+    *) refuse "path is outside the Hyper iOS stage ($STAGE): $_p" ;;
+  esac
+}
+
+check_device() {
+  _model=$(prop_val ro.product.model)
+  _device=$(prop_val ro.product.device)
+  _soc=$(prop_val ro.soc.model)
+  _platform=$(prop_val ro.board.platform)
+  case "$_model:$_device:$_soc" in
+    24129PN74*:dada:SM8750) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+show_identity() {
+  say "model=${_model:-unknown}"
+  say "device=${_device:-unknown}"
+  say "soc=${_soc:-unknown}"
+  say "platform=${_platform:-unknown}"
+  say "android=$(prop_val ro.build.version.release)"
+  say "hyperos=$(prop_val ro.mi.os.version.incremental)"
+  say "kernel=$(uname -sr 2>/dev/null || echo unknown)"
+}
+
+cmd_check() {
+  validate_stage
+  _uid=$(id -u 2>/dev/null || echo unknown)
+  _fails=0
+  _warns=0
+  _model=
+  _device=
+  _soc=
+  _platform=
+  say "hyper-ios-ctl version=$VERSION command=check"
+  if check_device; then _device_ok=1; else _device_ok=0; fi
+  show_identity
+  if [ "$_device_ok" = 1 ]; then
+    say "check device=pass (Xiaomi 15 / dada / SM8750)"
+  else
+    say "check device=fail (expected 24129PN74* / dada / SM8750)"
+    _fails=$((_fails + 1))
+  fi
+
+  if [ "$_uid" = "0" ]; then
+    say "check root=pass (uid=0)"
+  else
+    say "check root=fail (uid=${_uid:-unknown}; temporary root is required)"
+    _fails=$((_fails + 1))
+  fi
+
+  _locked=no
+  if [ "$(prop_val ro.boot.flash.locked)" = "1" ] || [ "$(prop_val ro.boot.vbmeta.device_state)" = "locked" ]; then
+    _locked=yes
+  fi
+  say "check bootloader=info (locked=$_locked; Hyper iOS never flashes or writes partitions)"
+
+  case "$STAGE" in
+    "$DEFAULT_STAGE") _stage_ok=1 ;;
+    *) _stage_ok=0 ;;
+  esac
+  if [ "$_stage_ok" = 1 ]; then
+    say "check stage=pass ($STAGE)"
+  else
+    say "check stage=warn (custom stage $STAGE; for development only)"
+    _warns=$((_warns + 1))
+  fi
+
+  if [ -x "$STAGE/bin/hyperios-launch" ] && [ -d "$STAGE/runtime" ]; then
+    say "check runtime=pass ($STAGE/bin/hyperios-launch)"
+  else
+    say "check runtime=fail (missing $STAGE/bin/hyperios-launch + $STAGE/runtime)"
+    _fails=$((_fails + 1))
+  fi
+
+  if [ -f "$STAGE/image/manifest.json" ]; then
+    say "check image=pass ($STAGE/image/manifest.json)"
+  else
+    say "check image=fail (missing $STAGE/image/manifest.json)"
+    _fails=$((_fails + 1))
+  fi
+
+  _mem_kb=$(read_kb /proc/meminfo MemTotal)
+  if [ -n "$_mem_kb" ] && [ "$_mem_kb" -ge 7000000 ] 2>/dev/null; then
+    say "check memory=pass (${_mem_kb} kB)"
+  else
+    say "check memory=warn (MemTotal=${_mem_kb:-unknown} kB; 8 GB or more recommended)"
+    _warns=$((_warns + 1))
+  fi
+
+  _avail_kb=$(df -Pk /data 2>/dev/null | awk 'NR == 2 {print $4}')
+  _avail_gib=$(awk -v kb="${_avail_kb:-0}" 'BEGIN {printf "%.1f", kb / 1048576}')
+  if [ -n "$_avail_kb" ] && [ "$_avail_kb" -ge 33554432 ] 2>/dev/null; then
+    say "check free_space=pass (${_avail_gib} GiB free on /data)"
+  else
+    say "check free_space=warn (${_avail_gib} GiB free on /data; 32 GiB recommended)"
+    _warns=$((_warns + 1))
+  fi
+
+  if [ -e /dev/udmabuf ]; then _udmabuf=present; else _udmabuf=missing; fi
+  if [ -e "$STAGE/logs/session.pid" ]; then _session=recorded; else _session=none; fi
+  say "check accel=info (/dev/udmabuf=$_udmabuf; iKernel runs in userspace with no hypervisor device)"
+  say "check session=info ($_session)"
+  say "policy no_flash=yes no_partition_writes=yes stage_only=yes"
+
+  if [ "$_fails" -eq 0 ]; then
+    say "verdict=ready"
+    return 0
+  fi
+  say "verdict=not-ready failures=$_fails warnings=$_warns"
+  say "next=stage the hosted runtime in $STAGE (see docs/architecture.md); nothing was changed"
+  return 3
+}
+
+cmd_stage() {
+  validate_stage
+  if [ -L "$STAGE" ]; then
+    refuse "stage must not be a symlink: $STAGE"
+  fi
+  mkdir -p "$STAGE/bin" "$STAGE/runtime" "$STAGE/config" "$STAGE/image" "$STAGE/logs" "$STAGE/reports" || exit 1
+  chmod 700 "$STAGE" "$STAGE/bin" "$STAGE/runtime" "$STAGE/config" "$STAGE/image" "$STAGE/logs" "$STAGE/reports" 2>/dev/null || true
+  for _d in bin runtime config image logs reports; do
+    assert_safe_path "$STAGE/$_d" || exit 2
+    say "ready $STAGE/$_d"
+  done
+  say "stage=initialized (writes limited to $STAGE; no system partitions touched)"
+}
+
+cmd_probe() {
+  exec sh "$SCRIPT_DIR/probe-device.sh"
+}
+
+cmd_switch() {
+  validate_stage
+  if ! cmd_check; then
+    say "switch=refused (preflight is not ready; nothing was changed)"
+    return 3
+  fi
+  if [ "${HYPERIOS_ENABLE_SWITCH:-0}" != "1" ]; then
+    say "switch=refused (set HYPERIOS_ENABLE_SWITCH=1 to arm the staged runtime)"
+    return 4
+  fi
+  assert_safe_path "$STAGE/bin/hyperios-launch" || return 2
+  [ -x "$STAGE/bin/hyperios-launch" ] || { say "switch=refused (launcher is not executable)"; return 3; }
+  say "switch=starting iKernel runtime from $STAGE (no system writes)"
+  exec "$STAGE/bin/hyperios-launch" --stage "$STAGE"
+}
+
+cmd_return() {
+  validate_stage
+  _pidfile="$STAGE/logs/session.pid"
+  if [ ! -f "$_pidfile" ]; then
+    say "return=idle (no session pid recorded at $_pidfile)"
+    return 3
+  fi
+  assert_safe_path "$_pidfile" || return 2
+  _pid=$(tr -d ' \t\r\n' < "$_pidfile" 2>/dev/null || true)
+  case "$_pid" in
+    ""|*[!0-9]*) refuse "session pid file is not a numeric pid";;
+  esac
+  if [ ! -r "/proc/$_pid/cmdline" ]; then
+    say "return=stale (pid $_pid is not running)"
+    return 3
+  fi
+  _cmd=$(tr '\0' ' ' < "/proc/$_pid/cmdline" 2>/dev/null || true)
+  case "$_cmd" in
+    *hyperios*|*ikernel*) ;;
+    *) refuse "pid $_pid does not look like a Hyper iOS iKernel session process" ;;
+  esac
+  kill -TERM "$_pid" 2>/dev/null || { say "return=failed (could not signal pid $_pid)"; return 3; }
+  say "return=terminated (SIGTERM sent to pid $_pid; runtime must also restore HyperOS display/input)"
+  return 0
+}
+
+cmd_assert_path() {
+  [ "$#" -eq 1 ] || refuse "assert-safe-path needs exactly one path"
+  validate_stage
+  assert_safe_path "$1" || exit 2
+  say "safe=$1"
+}
+
+usage() {
+  cat <<EOF
+Hyper iOS control ($VERSION) - read-only preflight and guarded hosted-runtime hook
+
+usage: $0 <command>
+
+  check                  Read-only preflight for Xiaomi 15 + stage + runtime + image
+  probe                  Run the read-only device probe (prints to stdout)
+  stage                  Create only $STAGE/{bin,runtime,config,image,logs,reports}
+  switch                 Run preflight, then exec the staged hosted launcher
+  return                 SIGTERM the session pid recorded in $STAGE/logs/session.pid
+  assert-safe-path PATH  Exit 0 only when PATH is inside the stage and safe
+  version                Print the version
+  help                   Show this text
+
+Environment:
+  HYPERIOS_STAGE                Override stage (requires HYPERIOS_ALLOW_CUSTOM_STAGE=1)
+  HYPERIOS_ALLOW_CUSTOM_STAGE   Set to 1 to allow a non-default stage (tests only)
+  HYPERIOS_ENABLE_SWITCH        Set to 1 to arm the hosted launcher for switch
+  HYPERIOS_GETPROP              Alternate getprop command (offline tests)
+
+Safety: this tool never flashes, remounts, formats or writes /system, /vendor,
+/odm, /product, boot, or any block device. The locked-bootloader contract is
+enforced by policy and covered by tests/test-safety.sh.
+EOF
+}
+
+_main() {
+  _cmd=${1:-help}
+  [ "$#" -gt 0 ] && shift
+  case "$_cmd" in
+    check) cmd_check ;;
+    probe) cmd_probe ;;
+    stage) cmd_stage ;;
+    switch) cmd_switch ;;
+    return) cmd_return ;;
+    assert-safe-path) cmd_assert_path "$@" ;;
+    version) say "hyper-ios-ctl version=$VERSION" ;;
+    help|-h|--help) usage ;;
+    *) refuse "unknown command: $_cmd (try: $0 help)" ;;
+  esac
+}
+
+_main "$@"

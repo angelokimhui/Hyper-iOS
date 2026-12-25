@@ -1,0 +1,123 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: Policy, shell and profile checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Shell syntax
+        run: |
+          set -eu
+          for f in scripts/*.sh tests/*.sh; do
+            sh -n "$f"
+          done
+          echo "shell syntax ok"
+
+      - name: ShellCheck
+        run: |
+          set -eu
+          if ! command -v shellcheck >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq shellcheck
+          fi
+          shellcheck --version | head -n 2
+          shellcheck -s sh scripts/*.sh tests/*.sh
+
+      - name: Safety and policy tests
+        run: |
+          set -eu
+          sh tests/test-safety.sh
+          sh scripts/check-policy.sh
+
+      - name: Validate device profile and reports
+        run: |
+          python3 - <<'PY'
+          import json, tomllib, pathlib
+          root = pathlib.Path('.')
+          profile = tomllib.loads((root / 'profiles/host-xiaomi-15-dada.toml').read_text())
+          assert profile['host']['name'] == 'xiaomi-15-dada'
+          assert '24129PN74' in profile['host']['model_prefix']
+          assert profile['host']['codename'] == 'dada'
+          assert profile['host']['soc'] == 'SM8750'
+          assert profile['host']['platform'] == 'sun'
+          facts = json.loads((root / 'device/xiaomi-15-dada/facts.json').read_text())
+          assert facts['model'] == '24129PN74G'
+          assert facts['device'] == 'dada'
+          assert facts['soc'] == 'SM8750'
+          assert facts['bootloader']['locked'] is True
+          assert facts['safety']['system_writes'] is False
+          probe = (root / 'device/xiaomi-15-dada/probe.txt').read_text()
+          assert 'probe=done' in probe and 'ro.product.device=dada' in probe
+          assert 'bootloader_state=locked' in json.dumps(facts) or 'locked' in json.dumps(facts)
+          # No serial-like identifiers should appear in the committed probe.
+          for needle in ('ro.serialno=', 'ro.boot.serialno=', 'Serial\t', 'H: Serial='):
+              assert needle not in probe, needle
+          print('profile and reports ok:', profile['host']['label'])
+          PY
+
+  android:
+    name: Build Hyper iOS APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-35 build-tools;35.0.0'
+          cmdline-tools-version: latest
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build debug and release APKs
+        run: |
+          set -eu
+          gradle -p app :app:assembleDebug :app:assembleRelease --no-daemon --stacktrace
+          ls -lh app/app/build/outputs/apk/debug/app-debug.apk
+          ls -lh app/app/build/outputs/apk/release/app-release.apk
+          unzip -l app/app/build/outputs/apk/release/app-release.apk | grep -E 'assets/scripts/(hyperios-ctl|probe-device)\.sh'
+          if unzip -l app/app/build/outputs/apk/release/app-release.apk | grep -Ei '\.(ipsw|dmg|aea|img|kc)$'; then
+            echo "policy: firmware file found inside APK" >&2
+            exit 1
+          fi
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Hyper-iOS-debug
+          path: app/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+      - name: Upload release APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Hyper-iOS-release
+          path: app/app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error

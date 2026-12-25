@@ -1,0 +1,38 @@
+# Build output
+.gradle/
+build/
+app/.gradle/
+app/build/
+app/app/build/
+local.properties
+*.iml
+.idea/
+
+# Local staging, runtime payloads and Apple-derived files (never commit)
+inputs/
+out/
+dist/
+stage/
+image/
+*.ipsw
+*.dmg
+*.aea
+*.img
+*.kc
+*.dylib
+*.macho
+*.apk
+*.aab
+*.dex
+*.so
+*.zip
+*.tar
+*.tar.zst
+*.tar.gz
+*.bin
+probe-*.txt
+!device/xiaomi-15-dada/probe.txt
+
+# OS noise
+.DS_Store
+Thumbs.db

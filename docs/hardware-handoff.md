@@ -1,0 +1,67 @@
+# Hardware handoff plan — Xiaomi 15 (`dada`)
+
+The goal is to let a hosted iOS guest use the Xiaomi 15's basic hardware — first display/touch/GPU, then **Wi-Fi, mobile data, Bluetooth** and the rest — while HyperOS keeps running underneath and can be restored in place.
+
+Everything below is based on the measured probe in [`device/xiaomi-15-dada/probe.txt`](../device/xiaomi-15-dada/probe.txt) and [`facts.json`](../device/xiaomi-15-dada/facts.json). **A node or service being present is not proof a bridge works.** Status labels: `Node found` = probe confirmed the host device/service; `Bridge pending` = guest bridge not implemented/validated; `Never grabbed` = deliberate safety rule.
+
+## Priority order
+
+1. **Safe bring-up:** 2D display scanout + touch + return hook (no GPU, no radio).
+2. **GPU acceleration:** `/dev/kgsl-3d0` + `/dev/udmabuf` → Turnip + `metal2vulkan`.
+3. **Basic connectivity requested by the user:** **Wi-Fi**, **Bluetooth**, **mobile data** (dual SIM), then audio.
+4. **Peripherals:** camera, sensors, GNSS, NFC, haptics, power/thermal polish.
+
+## 1. Subsystem matrix
+
+| Subsystem | Measured host facts | Target bridge | Open work / risks | Acceptance test |
+| --- | --- | --- | --- | --- |
+| **Display** | `card0-DSI-1` connected, connector 67, `1200x2670x120cmd`, modes 120/90/60/40/30/24 cmd, 520 dpi, backlight `panel0-backlight` max 8191; `msm_drm`/SDE | OneiOS display helper + DRM/KMS scanout (start 2D); 3× candidate = 400×890 pt | KMS arbitrary modes; first flip; tearing; brightness restore; notch/corner insets; 120 Hz pacing | Hosted guest produces a first frame, visible UI, clean return to HyperOS, brightness restored |
+| **GPU** | `Adreno830v2`, `/dev/kgsl-3d0`, `/dev/dri/renderD128` (`msm_drm`), `/dev/udmabuf` 64 MiB/1024 runs, `/dev/dma_heap/system`, 160–1100 MHz, 14 OPPs | `virtio-gpu` → `drm2kgsl` → Turnip → `metal2vulkan`/NativeMetal; OneiOS s25 uses the same SM8750 Adreno 830 stack | KGSL allocation flags, 192 GiB-class GPU VA concerns from OneiOS s25, shader translation, thermal throttle defaults; `/dev/kgsl-3d0` alone proves nothing | 3D app renders, first KMS flip committed, frame counters, no GPU fault; compare 2D fallback |
+| **Touch & keys** | `Xiaomi_Touch_Input_0` event7, `INPUT_PROP_DIRECT`, `EV=b`, `ABS=263800000000000`, `KEY=400000420…`; `gpio-keys` event0, `pmic_pwrkey` event1, `pmic_resin` event2; `uinput-xiaomi` event5 | Generic evdev capability discovery + touch coordinate mapping; side keys read-only for return chord | Axis ranges/orientation, edge swipes, palm rejection, multi-touch slots; never grab keys | Touch drags/edge swipes work in portrait/landscape; Vol Up+Down triggers return while HyperOS still receives keys |
+| **Haptics** | `qcom-hv-haptics` event6, force-feedback; AIDL `IVibrator/default` + `/vibratorfeature` | evdev FF or AIDL vibrator bridge | Waveform mapping; intensity; no stuck vibration on return | Guest-triggered haptic pulse and clean stop on return |
+| **Wi-Fi** | `wlan0`, `p2p0`, `wifi-aware0`; `/dev/wlan`; `/sys/class/ieee80211/phy0`; `cnss_pci` PCI `17CB:110E` (WCN785x-class); AIDL `IWifi/default`, `ISupplicant/default` | Prefer host Wi-Fi/supplicant bridge (OneiOS's AWDL/supplicant patterns) over a guest CNSS driver; expose network to guest via bridge | AIDL supplicant version (`ISupplicant` v3 in OneiOS notes), netns/connectivity model, DNS, hotspot/P2P; firmware ownership stays with HyperOS | Guest can browse via host `wlan0`, toggle Wi-Fi, survive disconnect/reconnect; HyperOS Wi-Fi still works after return |
+| **Mobile data** | `rmnet_data0/1/2`, `rmnet_ipa0`, `r_rmnet_data0..3`; `/dev/smdcntl8`, `/dev/smd7/8/11`; `/dev/qrtr-tun`; AIDL radio `IRadioConfig`, `IRadioData`, `IRadioMessaging`, `IRadioModem`, `IRadioNetwork`, `IRadioSap`, `IRadioSim`, `IRadioVoice` for **slot1 and slot2**; **`CONFIG_QRTR` is not set** | OneiOS-style baseband bridge: AIDL radio on host side or QMI/QRTR transport to guest telephony; slot mapping for dual SIM | `CONFIG_QRTR=n` means the usual QRTR kernel transport is absent; `/dev/qrtr-tun` exists but no `/sys/bus/qrtr`; `/dev/smd*` route needs validation. Risk of modem state corruption → restrict to data-only first, never write NV partitions. HakiOS dada reports modem not started; OneiOS S24/S25 cellular still in progress; community "1xmxl" V97i reports data session still unconfirmed | Read SIM/operator, register, bring up data session, ping/browse; return leaves HyperOS radio working; no PIN submission |
+| **Bluetooth** | AIDL `IBluetoothHci/default`, `IBluetoothAudioProviderFactory/default`, finder/lmp services; `/dev/rfkill`; rfkill names `bt_power`, `phy0`; `/sys/class/bluetooth` empty | Host HCI AIDL transport → guest Bluetooth stack (OneiOS H4/quirks work); BT audio provider for headsets | HCI AIDL vs HIDL on Android 17; controller quirks/LE features; `bt_power` rfkill sequencing; audio route | Adapter powers on, scan/pair, connect and transfer; audio route if attempted; toggle off/on and return cleanly |
+| **Audio** | ALSA card 0 `sun-mtp-snd-card`, 66 `/dev/snd` nodes; AIDL `audio.core.IConfig`, `IModule` default/bluetooth/r_submix/usb; headset/button jack input events; HakiOS dada uses ADSP/AudioReach + **CS35L43** amplifiers | OneiOS AAudio/TinyALSA audio bridge, speaker + mic route; possibly CS35L43 init as in HakiOS | Amplifier init and ADSP state; audio crackle; mic route; headphone/USB switching | Speaker playback, volume keys, mic capture; no audio after return issues |
+| **Camera** | AIDL `camera.provider.ICameraProvider/vendor_qti/0`; `/dev/video0,1,32,33`; `/dev/media0..2`, many subdevs | AIDL camera provider + NDK stream hooks (OneiOS `ICameraProvider` bridge) | Xiaomi camera HAL quirks, 4 cameras, buffer formats, privacy indicator | Rear/front still capture in guest; clean release of camera on return |
+| **Sensors / GNSS / NFC** | AIDL `ISensors/default`, `IGnss/default`, `INfc/default`; `/sys/class/sensors` absent; `/dev/st21nfc`, `/dev/st54spi_gpio` | AIDL sensor bridge (accel/gyro/ALS/proximity), GNSS bridge, optional NFC | Sensor rates/units, rotation vector, ALS for auto-brightness, GNSS HAL readiness | Auto-rotate/brightness, location fix, optional NFC read |
+| **Power & thermal** | `power_supply`: `battery`, `usb`, `wireless`, `ucsi-source-psy…`; 88 thermal zones (`cpu-*`, `gpuss-*`, `battery`, `charger_therm*`, etc.); typec `port0` | sysfs power-supply + AIDL `IHealth`; expose battery %, charging, thermal throttling; keep HyperOS headroom | Do not disable thermal control; do not lock all RAM; charging state consistency on return | Guest battery reporting matches host; charge/disconnect updates; return does not overheat or OOM HyperOS |
+| **USB / Type-C** | `typec/port0` data_role `[host] device`, power_role `[source] sink`; AIDL `IUsb/default`, `IUsbGadget/default` | Optional ADB/USB gadget bridge; not needed for first boot | Role switching could break ADB; leave to HyperOS until late | ADB survives switch/return; no role wedging |
+
+## 2. Connectivity in detail (the user's primary hardware requirement)
+
+### Wi-Fi
+
+- Host driver is `cnss_pci` (PCI `17CB:110E`) with `wlan0` and `/dev/wlan`; the Android framework owns firmware and regulatory state through AIDL `IWifi`/`ISupplicant`.
+- A guest-side CNSS driver would fight HyperOS for firmware; the safe first design is a **host-mediated bridge**: host keeps the WCN785x firmware loaded and performs scans/associations/socket traffic, while the guest sees a network interface or virtual Wi-Fi device.
+- OneiOS already carries both a supplicant path (`ISupplicant` v3 note from NoNameBuilder) and AWDL/AirDrop work; adapt those interfaces rather than writing a new kernel driver under temporary root.
+- **Must verify:** AIDL `ISupplicant` version on HyperOS 4; whether a network namespace is needed for guest-only traffic; that HyperOS reconnects on return.
+
+### Mobile data (dual SIM)
+
+- All radio interfaces are **AIDL** (`android.hardware.radio.*`) for `slot1` and `slot2`; there is no HIDL `android.hardware.radio@1.x` radio service. A Samsung/HIDL-only bridge cannot work unchanged.
+- The kernel has **`CONFIG_QRTR` not set**; `/dev/qrtr-tun` exists and `/dev/smd7/8/11`, `/dev/smdcntl8` are present. The OneiOS QRTR/QMUX path likely needs a tun-only or SMD transport adaptation on this firmware. This is the largest unknown for mobile data.
+- Keep the first target **data-only** on one slot, never submit PINs, and never touch modemst/modem partitions (the probe records them only as names).
+- `scripts/check-policy.sh` blocks block-device writes; the runtime must keep modem interactions at the IPC level.
+
+### Bluetooth
+
+- The framework service is AIDL `IBluetoothHci`; `/sys/class/bluetooth` is empty until the stack powers it, and `bt_power` is the rfkill name. Bridge HCI at the host service layer (or via `/dev/rfkill` sequencing), not by owning the controller in a guest kernel driver.
+- Reuse OneiOS's H4/quirks knowledge (supported-commands masks, vendor events, LE handling) when the guest Bluetooth daemon starts talking to a Qualcomm controller.
+
+## 3. Porting notes from Xiaomi 15 community work
+
+- **[superboyyy/hakios-arm64e-dada](https://github.com/superboyyy/hakios-arm64e-dada)** boots iOS **bare metal** on the Xiaomi 15 using its own UEFI loader and a DSU partition. It reports CPU, home screen/touch, Adreno 830 Metal via `metal2vulkan` + Turnip, speaker path (ADSP/AudioReach/CS35L43), battery, and working Bluetooth; Wi-Fi, camera, HDR and modem are incomplete. It **requires an unlocked bootloader**, so it cannot be used directly here, and its kernel engine is not the iKernel path; only its hardware notes (bring-up order, amplifier/touch facts) are useful.
+- **[7Night-kqx/UniXNU-dada](https://github.com/7Night-kqx/UniXNU-dada)** has board/DTS/UFS facts for `dada` (payload on `esp`, `linux` root on internal UFS); reading only, also UEFI/unlocked.
+- **[1xmxl/xiaomi15-dada-ios26](https://github.com/1xmxl/xiaomi15-dada-ios26)** publishes Xiaomi 15 iOS 26 port notes including cellular/bridge experiments; they are bare-metal/unlocked and not directly applicable, but useful for knowing which modem paths are still unsolved.
+- OneiOS's S25 record (`docs/s25.md` in OneiOS) confirms the SM8750 family shape for the bridges: Qualcomm Oryon (all P-class, slowest cores lent as E), Adreno 830 with 15 pwrlevels and `udmabuf` requirements. Only these hardware/bridge facts are carried over; OneiOS's XNU/Gunyah engine paths are not part of Hyper iOS.
+
+## 4. Bridge acceptance checklist
+
+For each subsystem, record on real hardware:
+
+1. Host node/service and version the runtime opened.
+2. Guest-visible device/service and the first successful operation.
+3. Failure behavior when host service is busy or permission is denied.
+4. Return-to-HyperOS result (display redraw, touch, Wi-Fi/BT/radio restored, no stuck haptics/audio).
+5. Log excerpts with serial numbers, IMEI, MAC addresses and account data removed.
