@@ -55,8 +55,9 @@ jobs:
           assert profile['host']['name'] == 'xiaomi-15-dada'
           assert '24129PN74' in profile['host']['model_prefix']
           assert profile['host']['codename'] == 'dada'
-          assert profile['host']['soc'] == 'SM8750'
-          assert profile['host']['platform'] == 'sun'
+          assert profile['host']['socs'] == ['SM8750']
+          assert profile['host']['platforms'] == ['sun']
+          assert profile['runtime']['engine'] == 'ikernel'
           facts = json.loads((root / 'device/xiaomi-15-dada/facts.json').read_text())
           assert facts['model'] == '24129PN74G'
           assert facts['device'] == 'dada'
