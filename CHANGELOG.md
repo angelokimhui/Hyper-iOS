@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.2.3 — 2026-12-26
+
+### Added
+
+- **In-app IPSW download workflow:** iOS tab **Download IPSW** enqueues the pinned `iPhone14,7` iOS 27.2.1 (`24B156`) restore IPSW (11,435,790,353 bytes, SHA-256 `ebff2c5b…f854`) via Android's system `DownloadManager` into the shared **Download** folder. Shows progress/speed, continues in the background, supports Cancel, verifies size + SHA-256 by reading the Downloads entry, and reuses the verified file on later launches/resets without re-downloading. Pin recorded in `profiles/ipsw-iphone14-7-27.2.1.toml`; `IpswManager.java` implements the flow.
+- App now declares only `INTERNET` (for the user-initiated IPSW download); still no storage permission (uses MediaStore Downloads).
+- `docs/image-preparation.md` updated with the pinned IPSW, implemented download flow and remaining plan.
+
+### Changed — Material 3 Expressive-style UI
+
+- Replaced the long single scrolling page with three compact bottom-navigation tabs: **iOS**, **Device**, **Terminal**.
+- Material 3 dark color roles (tonal surfaces, primary/secondary/tertiary containers), pill buttons with ripple, tonal cards, rounded navigation indicator, heavier expressive titles, compact hero with side-by-side artwork.
+- Less clutter: hero + actions + IPSW + Runtime fit on the iOS tab; device facts and bridges condensed from 22 rows to 16; safety card reduced to a short note; terminal moved to its own tab.
+- Version 0.2.3 (versionCode 5).
+
 ## 0.2.2 — 2026-12-26
 
 ### CI

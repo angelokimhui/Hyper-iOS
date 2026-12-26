@@ -2,11 +2,15 @@ package com.angelokimhui.hyperios;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.DownloadManager;
 import android.content.Intent;
+import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -21,7 +25,9 @@ import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -36,62 +42,139 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Hyper iOS: a OneOS-style iOS handoff page for the Xiaomi 15 (dada), powered by iDroid's iKernel.
- * No Samsung OneOS boot stack, no GSI flashing and no partition writes.
+ * Hyper iOS: a Material 3 Expressive-style handoff app for the Xiaomi 15 (dada),
+ * powered by iDroid's iKernel. Three compact tabs (iOS, Device, Terminal) replace the
+ * long single page. No Samsung OneOS boot stack, no GSI flashing, no partition writes.
  */
 public class MainActivity extends Activity {
-    private static final int COL_BG = Color.parseColor("#090A0F");
-    private static final int COL_CARD = Color.parseColor("#141720");
-    private static final int COL_CARD_STROKE = Color.parseColor("#252B3B");
-    private static final int COL_TEXT = Color.parseColor("#F5F7FA");
-    private static final int COL_TEXT_2 = Color.parseColor("#A7ADBD");
-    private static final int COL_TEXT_3 = Color.parseColor("#7E879B");
-    private static final int COL_DIVIDER = Color.parseColor("#222736");
-    private static final int COL_GREEN = Color.parseColor("#5BD17B");
-    private static final int COL_AMBER = Color.parseColor("#F2B24A");
-    private static final int COL_BLUE = Color.parseColor("#6CB6FF");
-    private static final int COL_IOS = Color.parseColor("#5AB0FF");
-    private static final int COL_ORANGE = Color.parseColor("#FF9A5C");
+    // Material 3 dark color roles (tonal, no outlines on cards).
+    private static final int COL_BG = Color.parseColor("#0C1015");
+    private static final int COL_SURFACE = Color.parseColor("#131920");
+    private static final int COL_SURFACE_HIGH = Color.parseColor("#1B232D");
+    private static final int COL_SURFACE_HIGHEST = Color.parseColor("#26303D");
+    private static final int COL_OUTLINE_VARIANT = Color.parseColor("#303B49");
+    private static final int COL_ON_SURFACE = Color.parseColor("#E7ECF3");
+    private static final int COL_ON_SURFACE_VARIANT = Color.parseColor("#A9B4C4");
+    private static final int COL_ON_SURFACE_MUTED = Color.parseColor("#7C8798");
+    private static final int COL_PRIMARY = Color.parseColor("#A8C7FA");
+    private static final int COL_ON_PRIMARY = Color.parseColor("#0B2E5B");
+    private static final int COL_PRIMARY_CONTAINER = Color.parseColor("#16406F");
+    private static final int COL_ON_PRIMARY_CONTAINER = Color.parseColor("#D6E4FF");
+    private static final int COL_SECONDARY_CONTAINER = Color.parseColor("#27384D");
+    private static final int COL_ON_SECONDARY_CONTAINER = Color.parseColor("#D3E2F7");
+    private static final int COL_TERTIARY = Color.parseColor("#FFB68E");
+    private static final int COL_TERTIARY_CONTAINER = Color.parseColor("#5A2C12");
+    private static final int COL_ON_TERTIARY_CONTAINER = Color.parseColor("#FFDBC8");
+    private static final int COL_GREEN = Color.parseColor("#8BDBA0");
+    private static final int COL_AMBER = Color.parseColor("#F5C26B");
+    private static final int COL_ORANGE = Color.parseColor("#FFB68E");
+    private static final int COL_ERROR = Color.parseColor("#FFB4AB");
 
     private static final String FONT = "sans-serif";
     private static final String FONT_MEDIUM = "sans-serif-medium";
+    private static final String FONT_HEAVY = "sans-serif-black";
     private static final String FONT_MONO = "monospace";
+
     private static final int REQUEST_RUNTIME = 4102;
     private static final long MAX_RUNTIME_BYTES = 256L * 1024L * 1024L;
 
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final Handler ui = new Handler(Looper.getMainLooper());
 
-    private LinearLayout page;
-    private LinearLayout footer;
+    private FrameLayout contentHost;
+    private ScrollView iosScroll;
+    private ScrollView deviceScroll;
     private ScrollView terminalScroll;
+    private LinearLayout iosPage;
+    private LinearLayout devicePage;
+    private LinearLayout terminalPage;
+    private LinearLayout bottomNav;
+    private final NavItem[] navItems = new NavItem[3];
+    private int currentTab = 0;
+
     private TextView terminal;
     private TextView stageBadge;
-    private Button probeButton;
-    private Button checkButton;
+    private TextView ipswStatus;
+    private ProgressBar ipswProgress;
     private Button switchButton;
+    private Button checkButton;
+    private Button ipswButton;
+    private Button ipswSecondary;
     private Button stageButton;
     private Button importButton;
+    private Button probeButton;
     private Button returnButton;
-    private boolean busy;
+
+    private boolean actionBusy;
+    private boolean resumed;
+    private boolean destroyed;
+
+    // IPSW state machine: checking / none / downloading / verifying / ready / incomplete / invalid / error
+    private String ipswState = "checking";
+    private String ipswMessage = "Checking Downloads…";
+    private Uri ipswUri;
+    private long ipswDownloaded;
+    private long ipswTotal = IpswManager.SIZE_BYTES;
+    private long downloadId = -1;
+    private boolean verifying;
+    private int verifyToken;
+    private long lastPollBytes;
+    private long lastPollTime;
+    private double ipswSpeed;
+
+    private static final class NavItem {
+        final FrameLayout pill;
+        final ImageView icon;
+        final TextView label;
+
+        NavItem(FrameLayout pill, ImageView icon, TextView label) {
+            this.pill = pill;
+            this.icon = icon;
+            this.label = label;
+        }
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         configureWindow();
-
         DeviceFacts facts = DeviceFacts.collect(this);
         setContentView(buildRoot(facts));
 
         String last = ScriptStore.readReport(this, "probe-latest.txt");
         if (!last.isEmpty()) {
             setTerminal("$ sh hyperios-ctl.sh probe\n\n" + last);
+        } else {
+            setTerminal("Hyper iOS 0.2.3\n"
+                    + "Xiaomi 15 · dada · SM8750\n"
+                    + "Locked bootloader / temporary root\n\n"
+                    + "Nothing is running yet.\n"
+                    + "Download the IPSW, import iKernel, or run a read-only probe.");
         }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        resumed = true;
+        if (downloadId < 0) {
+            downloadId = IpswManager.savedDownloadId(this);
+        }
+        refreshIpswState(false);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        resumed = false;
+        ui.removeCallbacks(pollDownloadRunnable);
     }
 
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        destroyed = true;
+        ui.removeCallbacksAndMessages(null);
         io.shutdownNow();
     }
 
@@ -100,8 +183,6 @@ public class MainActivity extends Activity {
     private void configureWindow() {
         Window window = getWindow();
         window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
-        window.setStatusBarColor(Color.TRANSPARENT);
-        window.setNavigationBarColor(COL_BG);
         if (Build.VERSION.SDK_INT >= 29) {
             window.setNavigationBarContrastEnforced(false);
         }
@@ -130,7 +211,7 @@ public class MainActivity extends Activity {
         view.setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp);
         view.setTextColor(color);
         view.setTypeface(Typeface.create(family, Typeface.NORMAL));
-        view.setLineSpacing(0, 1.12f);
+        view.setLineSpacing(0, 1.1f);
         return view;
     }
 
@@ -145,14 +226,14 @@ public class MainActivity extends Activity {
         return drawable;
     }
 
-    private TextView chip(String label, int color) {
-        TextView view = textView(label.toUpperCase(Locale.US), 9.5f, color, FONT_MEDIUM);
-        view.setLetterSpacing(0.06f);
-        view.setGravity(Gravity.CENTER);
-        view.setPadding(dp(8), dp(4), dp(8), dp(4));
-        view.setBackground(rounded(withAlpha(color, 0.14f), 999, withAlpha(color, 0.28f), 1));
-        view.setSingleLine(true);
-        return view;
+    private GradientDrawable gradient(int[] colors, float radiusDp) {
+        GradientDrawable drawable = new GradientDrawable(GradientDrawable.Orientation.TL_BR, colors);
+        drawable.setCornerRadius(dp(radiusDp));
+        return drawable;
+    }
+
+    private Drawable ripple(GradientDrawable content) {
+        return new RippleDrawable(ColorStateList.valueOf(0x33FFFFFF), content, null);
     }
 
     private int withAlpha(int color, float alpha) {
@@ -163,10 +244,20 @@ public class MainActivity extends Activity {
         return new LinearLayout.LayoutParams(width, height);
     }
 
-    private LinearLayout.LayoutParams lpMargins(int width, int height, int left, int top, int right, int bottom) {
+    private LinearLayout.LayoutParams margins(int width, int height, int left, int top, int right, int bottom) {
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(width, height);
         params.setMargins(dp(left), dp(top), dp(right), dp(bottom));
         return params;
+    }
+
+    private TextView chip(String label, int color) {
+        TextView view = textView(label.toUpperCase(Locale.US), 9.5f, color, FONT_MEDIUM);
+        view.setLetterSpacing(0.06f);
+        view.setGravity(Gravity.CENTER);
+        view.setPadding(dp(9), dp(4), dp(9), dp(4));
+        view.setBackground(rounded(withAlpha(color, 0.16f), 999, 0, 0));
+        view.setSingleLine(true);
+        return view;
     }
 
     private Button button(String label, float sizeSp, int textColor, GradientDrawable background) {
@@ -177,8 +268,8 @@ public class MainActivity extends Activity {
         button.setTypeface(Typeface.create(FONT_MEDIUM, Typeface.NORMAL));
         button.setAllCaps(false);
         button.setGravity(Gravity.CENTER);
-        button.setBackground(background);
-        button.setPadding(dp(10), 0, dp(10), 0);
+        button.setBackground(ripple(background));
+        button.setPadding(dp(12), 0, dp(12), 0);
         button.setMinWidth(0);
         button.setMinimumWidth(0);
         button.setMinHeight(0);
@@ -187,56 +278,60 @@ public class MainActivity extends Activity {
         return button;
     }
 
-    private LinearLayout newCard() {
-        return newCard(COL_CARD, COL_CARD_STROKE);
+    private Button filledButton(String label) {
+        return button(label, 13.5f, COL_ON_PRIMARY, rounded(COL_PRIMARY, 999, 0, 0));
     }
 
-    private LinearLayout newCard(int fill, int stroke) {
+    private Button tonalButton(String label) {
+        return button(label, 13.5f, COL_ON_SECONDARY_CONTAINER, rounded(COL_SECONDARY_CONTAINER, 999, 0, 0));
+    }
+
+    private Button tertiaryButton(String label) {
+        return button(label, 13f, COL_ON_TERTIARY_CONTAINER, rounded(COL_TERTIARY_CONTAINER, 999, 0, 0));
+    }
+
+    private LinearLayout card(int fill) {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(rounded(fill, 24, stroke, 1));
-        card.setPadding(dp(16), dp(15), dp(16), dp(8));
-        card.setLayoutParams(lpMargins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 0, 0, 12));
+        card.setBackground(rounded(fill, 28, 0, 0));
+        card.setPadding(dp(18), dp(16), dp(18), dp(14));
+        card.setLayoutParams(margins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 0, 0, 12));
         return card;
     }
 
-    private void addCardHeader(LinearLayout card, String title, String trailingText, int trailingColor) {
+    private void cardHeader(LinearLayout card, String title, String badge, int badgeColor) {
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setLayoutParams(lpMargins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 0, 0, 4));
+        header.setLayoutParams(margins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 0, 0, 4));
 
-        TextView titleView = textView(title, 15.5f, COL_TEXT, FONT_MEDIUM);
+        TextView titleView = textView(title, 15.5f, COL_ON_SURFACE, FONT_MEDIUM);
         titleView.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         header.addView(titleView);
-
-        if (trailingText != null) {
-            header.addView(chip(trailingText, trailingColor));
+        if (badge != null) {
+            header.addView(chip(badge, badgeColor));
         }
         card.addView(header);
     }
 
-    private void addDivider(LinearLayout card) {
+    private void cardDivider(LinearLayout card) {
         View divider = new View(this);
-        divider.setBackgroundColor(COL_DIVIDER);
-        card.addView(divider, lpMargins(ViewGroup.LayoutParams.MATCH_PARENT, dp(1), 0, 0, 0, 0));
+        divider.setBackgroundColor(withAlpha(COL_OUTLINE_VARIANT, 0.55f));
+        card.addView(divider, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
     }
 
-    private void addRow(LinearLayout card, String label, String value, String badge, int badgeColor, boolean last) {
+    private void row(LinearLayout card, String label, String value, String badge, int badgeColor, boolean last) {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(0, dp(9), 0, dp(9));
+        row.setPadding(0, dp(8), 0, dp(8));
 
         LinearLayout left = new LinearLayout(this);
         left.setOrientation(LinearLayout.VERTICAL);
         left.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView labelView = textView(label, 12f, Color.parseColor("#8E96A8"), FONT);
-        left.addView(labelView);
-
-        TextView valueView = textView(value, 13.5f, COL_TEXT, FONT);
-        valueView.setLineSpacing(0, 1.1f);
+        left.addView(textView(label, 11.5f, COL_ON_SURFACE_MUTED, FONT));
+        TextView valueView = textView(value, 13.5f, COL_ON_SURFACE, FONT);
         LinearLayout.LayoutParams valueLp = lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         valueLp.topMargin = dp(2);
         left.addView(valueView, valueLp);
@@ -250,8 +345,27 @@ public class MainActivity extends Activity {
         }
         card.addView(row);
         if (!last) {
-            addDivider(card);
+            cardDivider(card);
         }
+    }
+
+    private ScrollView makeScroll() {
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setClipToPadding(false);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        scroll.setVisibility(View.GONE);
+        return scroll;
+    }
+
+    private LinearLayout makePage(ScrollView scroll) {
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setPadding(dp(18), dp(12), dp(18), dp(24));
+        scroll.addView(page, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return page;
     }
 
     // ------------------------------------------------------------------ root layout
@@ -262,43 +376,27 @@ public class MainActivity extends Activity {
 
         LinearLayout column = new LinearLayout(this);
         column.setOrientation(LinearLayout.VERTICAL);
-        column.setLayoutParams(new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        column.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        ScrollView scroll = new ScrollView(this);
-        scroll.setFillViewport(true);
-        scroll.setClipToPadding(false);
-        scroll.setVerticalScrollBarEnabled(false);
-        scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        contentHost = new FrameLayout(this);
+        iosScroll = makeScroll();
+        deviceScroll = makeScroll();
+        terminalScroll = makeScroll();
+        iosPage = makePage(iosScroll);
+        devicePage = makePage(deviceScroll);
+        terminalPage = makePage(terminalScroll);
+        contentHost.addView(iosScroll, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        contentHost.addView(deviceScroll, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        contentHost.addView(terminalScroll, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        column.addView(contentHost, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        page = new LinearLayout(this);
-        page.setOrientation(LinearLayout.VERTICAL);
-        page.setPadding(dp(18), dp(12), dp(18), dp(8));
-        scroll.addView(page, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        column.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-
-        footer = new LinearLayout(this);
-        footer.setOrientation(LinearLayout.VERTICAL);
-        footer.setBackgroundColor(COL_BG);
-        footer.setPadding(dp(18), dp(8), dp(18), dp(12));
-
-        TextView footerCaption = textView("Stage-only  ·  no system writes  ·  locked bootloader safe", 11f, COL_TEXT_3, FONT);
-        footerCaption.setGravity(Gravity.CENTER);
-        footerCaption.setLayoutParams(lpMargins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 0, 0, 8));
-        footer.addView(footerCaption);
-
-        switchButton = button("Switch to iOS", 16f, Color.WHITE,
-                new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                        new int[]{Color.parseColor("#0A84FF"), Color.parseColor("#5AC8FA")}));
-        GradientDrawable switchBg = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                new int[]{Color.parseColor("#0A84FF"), Color.parseColor("#5AC8FA")});
-        switchBg.setCornerRadius(dp(18));
-        switchButton.setBackground(switchBg);
-        switchButton.setLayoutParams(lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(54)));
-        switchButton.setOnClickListener(v -> onSwitchTapped());
-        footer.addView(switchButton);
-
-        column.addView(footer, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        bottomNav = buildBottomNav();
+        column.addView(bottomNav, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         root.addView(column);
 
         root.setOnApplyWindowInsetsListener((v, insets) -> {
@@ -314,246 +412,357 @@ public class MainActivity extends Activity {
                 //noinspection deprecation
                 bottom = insets.getSystemWindowInsetBottom();
             }
-            page.setPadding(dp(18), top + dp(10), dp(18), dp(8));
-            footer.setPadding(dp(18), dp(8), dp(18), bottom + dp(12));
+            int left = dp(18);
+            int pageTop = top + dp(14);
+            iosPage.setPadding(left, pageTop, left, dp(24));
+            devicePage.setPadding(left, pageTop, left, dp(24));
+            terminalPage.setPadding(left, pageTop, left, dp(24));
+            bottomNav.setPadding(dp(12), dp(10), dp(12), bottom + dp(10));
             return insets;
         });
 
-        addHeader();
-        addHero();
-        addHandoffCard();
-        addRuntimeCard();
-        addHardwareCard();
-        addDeviceCard(facts);
-        addSafetyCard();
-        addTerminalCard();
+        buildIosPage(facts);
+        buildDevicePage(facts);
+        buildTerminalPage();
+        showTab(0, false);
+        root.requestApplyInsets();
         return root;
     }
 
-    private void addHeader() {
+    private LinearLayout buildBottomNav() {
+        LinearLayout nav = new LinearLayout(this);
+        nav.setOrientation(LinearLayout.HORIZONTAL);
+        nav.setGravity(Gravity.CENTER_VERTICAL);
+        GradientDrawable background = new GradientDrawable();
+        background.setColor(COL_SURFACE);
+        float r = dp(28);
+        background.setCornerRadii(new float[]{r, r, r, r, 0, 0, 0, 0});
+        nav.setBackground(background);
+        nav.setPadding(dp(12), dp(10), dp(12), dp(10));
+
+        String[] labels = {"iOS", "Device", "Terminal"};
+        int[] icons = {R.drawable.ic_nav_ios, R.drawable.ic_nav_device, R.drawable.ic_nav_terminal};
+        for (int i = 0; i < labels.length; i++) {
+            final int index = i;
+            LinearLayout item = new LinearLayout(this);
+            item.setOrientation(LinearLayout.VERTICAL);
+            item.setGravity(Gravity.CENTER);
+            item.setPadding(0, dp(2), 0, dp(2));
+
+            FrameLayout pill = new FrameLayout(this);
+            pill.setLayoutParams(new LinearLayout.LayoutParams(dp(60), dp(32)));
+            ImageView icon = new ImageView(this);
+            icon.setImageResource(icons[i]);
+            pill.addView(icon, new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER));
+
+            TextView label = textView(labels[i], 11f, COL_ON_SURFACE_VARIANT, FONT_MEDIUM);
+            label.setGravity(Gravity.CENTER);
+            LinearLayout.LayoutParams labelLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            labelLp.topMargin = dp(2);
+            item.addView(pill);
+            item.addView(label, labelLp);
+            item.setOnClickListener(v -> showTab(index, true));
+            nav.addView(item, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            navItems[i] = new NavItem(pill, icon, label);
+        }
+        return nav;
+    }
+
+    private void showTab(int index, boolean animate) {
+        ScrollView[] scrolls = {iosScroll, deviceScroll, terminalScroll};
+        if (index < 0 || index >= scrolls.length) {
+            return;
+        }
+        for (int i = 0; i < scrolls.length; i++) {
+            scrolls[i].setVisibility(i == index ? View.VISIBLE : View.GONE);
+            NavItem item = navItems[i];
+            boolean selected = i == index;
+            item.pill.setBackground(rounded(selected ? COL_PRIMARY_CONTAINER : Color.TRANSPARENT, 999, 0, 0));
+            item.icon.setColorFilter(selected ? COL_ON_PRIMARY_CONTAINER : COL_ON_SURFACE_VARIANT);
+            item.label.setTextColor(selected ? COL_ON_SURFACE : COL_ON_SURFACE_VARIANT);
+            item.label.setTypeface(Typeface.create(selected ? FONT_MEDIUM : FONT, Typeface.NORMAL));
+        }
+        currentTab = index;
+        if (animate) {
+            View target = scrolls[index];
+            target.setAlpha(0f);
+            target.setTranslationY(dp(10));
+            target.animate().alpha(1f).translationY(0f).setDuration(170).start();
+        }
+    }
+
+    // ------------------------------------------------------------------ iOS tab
+
+    private void addTabHeader(LinearLayout page, String overline, String trailing, int trailingColor,
+                              String title, String subtitle) {
         LinearLayout top = new LinearLayout(this);
         top.setOrientation(LinearLayout.HORIZONTAL);
         top.setGravity(Gravity.CENTER_VERTICAL);
-        top.setLayoutParams(lpMargins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 4, 0, 0));
+        top.setLayoutParams(margins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 2, 0, 0));
 
-        TextView overline = textView("HYPER iOS  ·  DADA", 11f, COL_ORANGE, FONT_MEDIUM);
-        overline.setLetterSpacing(0.14f);
-        overline.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        top.addView(overline);
-        top.addView(chip("v0.2.2", COL_BLUE));
+        TextView over = textView(overline, 11f, COL_ORANGE, FONT_MEDIUM);
+        over.setLetterSpacing(0.12f);
+        over.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        top.addView(over);
+        top.addView(chip(trailing, trailingColor));
         page.addView(top);
 
-        TextView title = textView("Hyper iOS", 34f, COL_TEXT, FONT_MEDIUM);
-        title.setLetterSpacing(-0.01f);
-        title.setLayoutParams(lpMargins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 6, 0, 0));
-        page.addView(title);
+        TextView titleView = textView(title, 36f, COL_ON_SURFACE, FONT_HEAVY);
+        titleView.setLetterSpacing(-0.02f);
+        titleView.setLayoutParams(margins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 4, 0, 0));
+        page.addView(titleView);
 
-        TextView subtitle = textView(
-                "A clean OneOS-style iOS handoff for Xiaomi 15, powered by iDroid's iKernel — no Samsung boot stack, no GSI flashing, no partition writes.",
-                13.5f, COL_TEXT_2, FONT);
-        subtitle.setLineSpacing(0, 1.15f);
-        subtitle.setLayoutParams(lpMargins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 6, 0, 16));
-        page.addView(subtitle);
+        TextView subtitleView = textView(subtitle, 13f, COL_ON_SURFACE_VARIANT, FONT);
+        subtitleView.setLineSpacing(0, 1.12f);
+        subtitleView.setLayoutParams(margins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 2, 0, 14));
+        page.addView(subtitleView);
     }
 
-    private void addHero() {
+    private void buildIosPage(DeviceFacts f) {
+        addTabHeader(iosPage, "HYPER iOS  ·  DADA", "v0.2.3", COL_PRIMARY,
+                "Hyper iOS", "OneOS-style handoff · iDroid iKernel");
+
+        // Expressive hero: compact, tonal gradient, small artwork beside the title.
         LinearLayout hero = new LinearLayout(this);
         hero.setOrientation(LinearLayout.VERTICAL);
-        GradientDrawable background = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                new int[]{Color.parseColor("#181D35"), Color.parseColor("#0F1425")});
-        background.setCornerRadius(dp(28));
-        background.setStroke(dp(1), Color.parseColor("#2A3352"));
-        hero.setBackground(background);
-        hero.setPadding(dp(14), dp(14), dp(14), dp(16));
-        hero.setLayoutParams(lpMargins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 0, 0, 14));
+        hero.setBackground(gradient(new int[]{
+                Color.parseColor("#234C7D"), Color.parseColor("#172A41"), Color.parseColor("#111823")
+        }, 32));
+        hero.setPadding(dp(16), dp(16), dp(16), dp(14));
+        hero.setLayoutParams(margins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 0, 0, 12));
+
+        LinearLayout inner = new LinearLayout(this);
+        inner.setOrientation(LinearLayout.HORIZONTAL);
+        inner.setGravity(Gravity.CENTER_VERTICAL);
+
+        LinearLayout left = new LinearLayout(this);
+        left.setOrientation(LinearLayout.VERTICAL);
+        left.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView heroTitle = textView("iOS on\nHyperOS", 25f, COL_ON_SURFACE, FONT_HEAVY);
+        heroTitle.setLineSpacing(0, 0.95f);
+        left.addView(heroTitle);
+
+        TextView heroSub = textView(
+                "Stage-only iKernel beside HyperOS. Wi-Fi, data, Bluetooth and more once bridged.",
+                11.5f, Color.parseColor("#D3E0F2"), FONT);
+        heroSub.setLineSpacing(0, 1.12f);
+        left.addView(heroSub, margins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 6, 0, 0));
+        inner.addView(left);
 
         HeroArtworkView art = new HeroArtworkView(this);
-        hero.addView(art, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(168)));
-
-        TextView title = textView("iOS on HyperOS", 23f, COL_TEXT, FONT_MEDIUM);
-        title.setLayoutParams(lpMargins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 4, 14, 4, 0));
-        hero.addView(title);
-
-        TextView copy = textView(
-                "Port the OneiOS idea to Xiaomi 15 without the Samsung OneOS app or Android GSI boot stack. A OneOS-style handoff runs iDroid's iKernel in a stage folder beside HyperOS; Wi-Fi, mobile data, Bluetooth and the rest bridge to the guest once staged.",
-                13f, Color.parseColor("#C3CADB"), FONT);
-        copy.setLineSpacing(0, 1.14f);
-        copy.setLayoutParams(lpMargins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 4, 6, 4, 0));
-        hero.addView(copy);
+        LinearLayout.LayoutParams artLp = new LinearLayout.LayoutParams(dp(118), dp(122));
+        artLp.leftMargin = dp(8);
+        inner.addView(art, artLp);
+        hero.addView(inner);
 
         LinearLayout chips = new LinearLayout(this);
         chips.setOrientation(LinearLayout.HORIZONTAL);
         chips.setGravity(Gravity.CENTER_VERTICAL);
-        chips.setLayoutParams(lpMargins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 4, 12, 4, 0));
-        chips.addView(chip("Read-only", COL_GREEN));
-        LinearLayout.LayoutParams gap1 = lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        gap1.leftMargin = dp(6);
-        TextView noFlash = chip("No flashing", COL_BLUE);
-        chips.addView(noFlash, gap1);
+        chips.setLayoutParams(margins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 10, 0, 0));
         stageBadge = chip("Stage pending", COL_AMBER);
-        LinearLayout.LayoutParams gap2 = lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        gap2.leftMargin = dp(6);
-        chips.addView(stageBadge, gap2);
+        chips.addView(stageBadge);
+        LinearLayout.LayoutParams gap = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        gap.leftMargin = dp(6);
+        chips.addView(chip("No flash", COL_GREEN), gap);
         hero.addView(chips);
+        iosPage.addView(hero);
 
-        page.addView(hero);
-    }
+        // Primary actions: filled + tonal pills.
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        actions.setLayoutParams(margins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 0, 0, 12));
+        switchButton = filledButton("Switch to iOS");
+        LinearLayout.LayoutParams switchLp = new LinearLayout.LayoutParams(0, dp(52), 1.25f);
+        switchLp.rightMargin = dp(5);
+        switchButton.setLayoutParams(switchLp);
+        switchButton.setOnClickListener(v -> onSwitchTapped());
+        actions.addView(switchButton);
+        checkButton = tonalButton("Check");
+        LinearLayout.LayoutParams checkLp = new LinearLayout.LayoutParams(0, dp(52), 1f);
+        checkLp.leftMargin = dp(5);
+        checkButton.setLayoutParams(checkLp);
+        checkButton.setOnClickListener(v -> onCheckTapped());
+        actions.addView(checkButton);
+        iosPage.addView(actions);
 
-    private void addHandoffCard() {
-        LinearLayout card = newCard();
-        addCardHeader(card, "Handoff", "Hosted", COL_BLUE);
-        addRow(card, "Device profile", "xiaomi-15-dada · SM8750 · sun", "Target", COL_IOS, false);
-        addRow(card, "Runtime", "iKernel (iDroid-based) — not staged", "Pending", COL_AMBER, false);
-        addRow(card, "iOS image", "Not downloaded — no Apple files in this repo", "Pending", COL_AMBER, false);
-        addRow(card, "Session mode", "iKernel in userspace · no Gunyah, no XNU kernel, no hypervisor", "No flash", COL_GREEN, false);
-        addRow(card, "Way back", "Volume Up + Volume Down, with a SIGTERM return hook", "Planned", COL_BLUE, false);
-        addRow(card, "Write scope", "Stage-only at /data/local/tmp/hyperios", "Policy", COL_GREEN, true);
-        page.addView(card);
-    }
+        // IPSW download card.
+        LinearLayout ipsw = card(COL_SURFACE);
+        cardHeader(ipsw, "iOS firmware", "iPhone 14", COL_TERTIARY);
+        TextView ipswName = textView("iOS " + IpswManager.VERSION + " · " + IpswManager.BUILD,
+                17f, COL_ON_SURFACE, FONT_MEDIUM);
+        ipswName.setLayoutParams(margins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 2, 0, 0));
+        ipsw.addView(ipswName);
+        TextView ipswSub = textView(
+                "10.6 GiB · saved in your normal Download folder · reused on reset",
+                12f, COL_ON_SURFACE_VARIANT, FONT);
+        ipswSub.setLineSpacing(0, 1.1f);
+        ipswSub.setLayoutParams(margins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 2, 0, 0));
+        ipsw.addView(ipswSub);
 
-    private void addRuntimeCard() {
-        LinearLayout card = newCard();
-        addCardHeader(card, "Runtime & session", "iKernel", COL_IOS);
-        addRow(card, "Stage", "/data/local/tmp/hyperios — bin, runtime, config, image, logs, reports", "Stage only", COL_GREEN, false);
-        addRow(card, "iKernel runtime", "Import a Hyper iOS iKernel .tar.gz built from iDroid; verified by manifest + sha256", "Import", COL_BLUE, false);
-        addRow(card, "iOS image", "Expected at image/root + image/manifest.json; never bundled", "Pending", COL_AMBER, false);
-        addRow(card, "Way back", "SIGTERM to the recorded iKernel PID; side keys are never grabbed", "Safe", COL_BLUE, true);
+        ipswProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        ipswProgress.setMax(1000);
+        ipswProgress.setProgressTintList(ColorStateList.valueOf(COL_PRIMARY));
+        ipswProgress.setProgressBackgroundTintList(ColorStateList.valueOf(COL_SURFACE_HIGHEST));
+        ipswProgress.setIndeterminate(false);
+        ipswProgress.setVisibility(View.GONE);
+        ipsw.addView(ipswProgress, margins(ViewGroup.LayoutParams.MATCH_PARENT, dp(8), 0, 12, 0, 0));
 
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setLayoutParams(lpMargins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 10, 0, 0));
+        ipswStatus = textView(ipswMessage, 12.5f, COL_ON_SURFACE_VARIANT, FONT);
+        ipswStatus.setLineSpacing(0, 1.12f);
+        ipsw.addView(ipswStatus, margins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 8, 0, 0));
 
-        stageButton = button("Initialize stage", 13f, Color.parseColor("#E6ECF7"),
-                rounded(Color.parseColor("#1B2030"), 14, Color.parseColor("#303952"), 1));
+        LinearLayout ipswRow = new LinearLayout(this);
+        ipswRow.setOrientation(LinearLayout.HORIZONTAL);
+        ipswRow.setLayoutParams(margins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 12, 0, 0));
+        ipswButton = filledButton("Download IPSW");
+        LinearLayout.LayoutParams ipswLp = new LinearLayout.LayoutParams(0, dp(44), 1f);
+        ipswLp.rightMargin = dp(5);
+        ipswButton.setLayoutParams(ipswLp);
+        ipswButton.setOnClickListener(v -> onIpswPrimary());
+        ipswRow.addView(ipswButton);
+        ipswSecondary = tonalButton("Open Downloads");
+        LinearLayout.LayoutParams ipswSecLp = new LinearLayout.LayoutParams(0, dp(44), 1f);
+        ipswSecLp.leftMargin = dp(5);
+        ipswSecondary.setLayoutParams(ipswSecLp);
+        ipswSecondary.setOnClickListener(v -> onIpswSecondary());
+        ipswRow.addView(ipswSecondary);
+        ipsw.addView(ipswRow);
+        iosPage.addView(ipsw);
+
+        // Runtime import card.
+        LinearLayout runtime = card(COL_SURFACE);
+        cardHeader(runtime, "Runtime", "iKernel", COL_PRIMARY);
+        TextView rtName = textView("iDroid iKernel", 17f, COL_ON_SURFACE, FONT_MEDIUM);
+        rtName.setLayoutParams(margins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 2, 0, 0));
+        runtime.addView(rtName);
+        TextView rtSub = textView(
+                "Import the runtime .tar.gz; it is validated, then staged at /data/local/tmp/hyperios.",
+                12f, COL_ON_SURFACE_VARIANT, FONT);
+        rtSub.setLineSpacing(0, 1.1f);
+        rtSub.setLayoutParams(margins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 2, 0, 0));
+        runtime.addView(rtSub);
+
+        LinearLayout rtRow = new LinearLayout(this);
+        rtRow.setOrientation(LinearLayout.HORIZONTAL);
+        rtRow.setLayoutParams(margins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 12, 0, 0));
+        stageButton = tonalButton("Initialize stage");
         LinearLayout.LayoutParams stageLp = new LinearLayout.LayoutParams(0, dp(44), 1f);
         stageLp.rightMargin = dp(5);
         stageButton.setLayoutParams(stageLp);
         stageButton.setOnClickListener(v -> confirmInitializeStage());
-        row.addView(stageButton);
-
-        GradientDrawable importBg = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                new int[]{Color.parseColor("#0A84FF"), Color.parseColor("#2E9BFF")});
-        importBg.setCornerRadius(dp(14));
-        importButton = button("Import runtime", 13f, Color.WHITE, importBg);
+        rtRow.addView(stageButton);
+        importButton = filledButton("Import runtime");
         LinearLayout.LayoutParams importLp = new LinearLayout.LayoutParams(0, dp(44), 1f);
         importLp.leftMargin = dp(5);
         importButton.setLayoutParams(importLp);
         importButton.setOnClickListener(v -> pickRuntimePackage());
-        row.addView(importButton);
-        card.addView(row);
+        rtRow.addView(importButton);
+        runtime.addView(rtRow);
 
-        returnButton = button("Return to HyperOS", 12.5f, COL_ORANGE,
-                rounded(Color.parseColor("#1D1813"), 14, Color.parseColor("#4B3825"), 1));
-        returnButton.setLayoutParams(lpMargins(ViewGroup.LayoutParams.MATCH_PARENT, dp(40), 0, 8, 0, 8));
-        returnButton.setOnClickListener(v -> confirmReturn());
-        card.addView(returnButton);
-
-        page.addView(card);
+        TextView rtNote = textView("Stage-only · never flashes or writes partitions", 11f, COL_ON_SURFACE_MUTED, FONT);
+        runtime.addView(rtNote, margins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 10, 0, 0));
+        iosPage.addView(runtime);
+        updateIpswUi();
     }
 
-    private void addHardwareCard() {
-        LinearLayout card = newCard();
-        addCardHeader(card, "Hardware bridges", "Xiaomi 15", COL_ORANGE);
-        addRow(card, "Display", "1200×2670 · 120 Hz · DRM/KMS + SDE scanout", "Node found", COL_GREEN, false);
-        addRow(card, "GPU", "Adreno 830 v2 · KGSL · Turnip + metal2vulkan", "Node found", COL_GREEN, false);
-        addRow(card, "Touch", "Xiaomi_Touch_Input_0 · evdev · event7", "Node found", COL_GREEN, false);
-        addRow(card, "Side keys", "gpio-keys · pmic_pwrkey · pmic_resin", "Never grabbed", COL_BLUE, false);
-        addRow(card, "Wi-Fi", "wlan0 · cnss_pci · 17CB:110E · /dev/wlan", "Bridge pending", COL_AMBER, false);
-        addRow(card, "Mobile data", "rmnet_data0 · QRTR/QMI · AIDL radio slot1/slot2", "Bridge pending", COL_AMBER, false);
-        addRow(card, "Bluetooth", "IBluetoothHci AIDL · rfkill bt_power", "Bridge pending", COL_AMBER, false);
-        addRow(card, "Audio", "sun-mtp-snd-card · AAudio / TinyALSA", "Bridge pending", COL_AMBER, false);
-        addRow(card, "Camera", "ICameraProvider AIDL · 4 video nodes", "Bridge pending", COL_AMBER, false);
-        addRow(card, "Sensors & battery", "ISensors AIDL · power_supply battery", "Bridge pending", COL_AMBER, false);
-        addRow(card, "Haptics", "qcom-hv-haptics · event6", "Bridge pending", COL_AMBER, true);
-        page.addView(card);
+    // ------------------------------------------------------------------ Device tab
+
+    private void buildDevicePage(DeviceFacts f) {
+        addTabHeader(devicePage, "XIAOMI 15  ·  SM8750", "Measured", COL_GREEN,
+                "Device", "Probed read-only on this phone · 2026-12-26");
+
+        LinearLayout device = card(COL_SURFACE);
+        cardHeader(device, "This device", "dada", COL_PRIMARY);
+        row(device, "Model", f.model + " · " + f.product, null, 0, false);
+        row(device, "SoC", "Snapdragon 8 Elite · " + f.soc + " · " + f.platform, null, 0, false);
+        row(device, "CPU", f.cpuSummary + " · Qualcomm Oryon", null, 0, false);
+        row(device, "GPU", f.gpuModel + " · " + f.gpuClock + " · 64 MiB udmabuf", null, 0, false);
+        row(device, "Display", f.resolution + " · " + f.refresh + " Hz · " + f.density + " dpi", null, 0, false);
+        row(device, "Memory", f.memTotal + " RAM · 12 GiB zram swap", null, 0, false);
+        row(device, "Firmware", "Android " + f.android + " · HyperOS " + f.hyperos, null, 0, false);
+        row(device, "Kernel", f.kernel + " · GKI · 4 KiB pages", null, 0, false);
+        row(device, "Root & boot", "KernelSU temporary root · " + f.bootState, null, 0, false);
+        row(device, "Engine", "iKernel (iDroid-based) · userspace only", null, 0, true);
+        devicePage.addView(device);
+
+        LinearLayout bridges = card(COL_SURFACE);
+        cardHeader(bridges, "Hardware bridges", "Xiaomi 15", COL_ORANGE);
+        row(bridges, "Display & touch", "1200×2670@120 · Xiaomi_Touch_Input_0 · keys never grabbed", "Found", COL_GREEN, false);
+        row(bridges, "GPU", "Adreno 830 v2 · /dev/kgsl-3d0 · /dev/udmabuf", "Found", COL_GREEN, false);
+        row(bridges, "Wi-Fi & Bluetooth", "wlan0 · cnss_pci · IWifi · IBluetoothHci", "Pending", COL_AMBER, false);
+        row(bridges, "Mobile data", "rmnet · AIDL radio slot1/2 · QRTR/QMI", "Pending", COL_AMBER, false);
+        row(bridges, "Audio & camera", "sun-mtp-snd-card · ICameraProvider", "Pending", COL_AMBER, false);
+        row(bridges, "Sensors, power & haptics", "ISensors · qcom-hv-haptics · battery", "Pending", COL_AMBER, true);
+        TextView note = textView("A node or HAL service is not proof of a working bridge.", 11f, COL_ON_SURFACE_MUTED, FONT);
+        bridges.addView(note, margins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 8, 0, 2));
+        devicePage.addView(bridges);
     }
 
-    private void addDeviceCard(DeviceFacts f) {
-        LinearLayout card = newCard();
-        addCardHeader(card, "This device", "Measured", COL_GREEN);
-        addRow(card, "Model", f.model + " · " + f.product, null, 0, false);
-        addRow(card, "SoC", "Snapdragon 8 Elite · " + f.soc + " · " + f.platform, null, 0, false);
-        addRow(card, "CPU", f.cpuSummary + " · Qualcomm Oryon", null, 0, false);
-        addRow(card, "GPU", f.gpuModel + " · " + f.gpuClock + " · 64 MiB udmabuf", null, 0, false);
-        addRow(card, "Display", f.resolution + " · " + f.refresh + " Hz · " + f.density + " dpi", null, 0, false);
-        addRow(card, "Memory", f.memTotal + " RAM · 12 GiB zram swap", null, 0, false);
-        addRow(card, "Firmware", "Android " + f.android + " (SDK " + f.sdk + ") · HyperOS " + f.hyperos, null, 0, false);
-        addRow(card, "Kernel", f.kernel + " · GKI · 4 KiB pages", null, 0, false);
-        addRow(card, "Root & boot", "KernelSU temporary root · " + f.bootState, null, 0, false);
-        addRow(card, "Engine target", "iKernel (iDroid-based, userspace) · /dev/udmabuf present", null, 0, false);
-        addRow(card, "Upstream", "OneiOS ideas + OneOS-style UI + iDroid iKernel + HakiOS dada facts", null, 0, true);
-        page.addView(card);
-    }
+    // ------------------------------------------------------------------ Terminal tab
 
-    private void addSafetyCard() {
-        LinearLayout card = newCard(Color.parseColor("#15141A"), Color.parseColor("#4B3825"));
-        addCardHeader(card, "Locked-bootloader contract", "Enforced", COL_ORANGE);
+    private void buildTerminalPage() {
+        addTabHeader(terminalPage, "READ-ONLY SHELL", "Output", COL_PRIMARY,
+                "Terminal", "Bundled scripts run as root when granted; the probe is read-only.");
 
-        TextView copy = textView(
-                "Temporary root can disappear on reboot, so nothing here depends on persistence. Hyper iOS never flashes, remounts or writes /system, /vendor, /odm, /product, boot images or block devices. Every script write stays in the stage folder or app-private storage.",
-                12.5f, Color.parseColor("#D8D1C7"), FONT);
-        copy.setLineSpacing(0, 1.16f);
-        copy.setLayoutParams(lpMargins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 4, 0, 4));
-        card.addView(copy);
-
-        addRow(card, "No flashing", "No fastboot, Odin, dd or block-device writes anywhere in this tree.", "Rule", COL_AMBER, false);
-        addRow(card, "Stage only", "/data/local/tmp/hyperios/{bin,runtime,config,image,logs,reports}.", "Enforced", COL_GREEN, false);
-        addRow(card, "No Apple files", "IPSWs, cryptexes and kernelcaches are never committed or bundled.", "Rule", COL_AMBER, false);
-        addRow(card, "Way back", "Runtime never grabs side keys; return uses the volume chord plus a SIGTERM backstop.", "Planned", COL_BLUE, true);
-        page.addView(card);
-    }
-
-    private void addTerminalCard() {
-        LinearLayout card = newCard();
-        addCardHeader(card, "Terminal", "Read-only", COL_BLUE);
+        LinearLayout card = card(COL_SURFACE);
+        cardHeader(card, "Terminal", "iKernel", COL_PRIMARY);
 
         terminalScroll = new ScrollView(this);
-        terminalScroll.setBackground(rounded(Color.parseColor("#0B0D13"), 14, Color.parseColor("#1E2330"), 1));
+        terminalScroll.setBackground(rounded(Color.parseColor("#080C11"), 18, COL_OUTLINE_VARIANT, 1));
         terminalScroll.setFillViewport(true);
         terminalScroll.setVerticalScrollBarEnabled(false);
-        terminalScroll.setLayoutParams(lpMargins(ViewGroup.LayoutParams.MATCH_PARENT, dp(214), 0, 6, 0, 0));
+        terminalScroll.setLayoutParams(margins(ViewGroup.LayoutParams.MATCH_PARENT, dp(360), 0, 6, 0, 0));
 
-        terminal = textView("", 10.5f, Color.parseColor("#C7D2E6"), FONT_MONO);
-        terminal.setLineSpacing(0, 1.12f);
-        terminal.setPadding(dp(12), dp(12), dp(12), dp(12));
+        terminal = textView("", 11f, Color.parseColor("#C9D6EA"), FONT_MONO);
+        terminal.setLineSpacing(0, 1.1f);
+        terminal.setPadding(dp(14), dp(14), dp(14), dp(14));
         terminal.setTextIsSelectable(true);
-        terminalScroll.addView(terminal, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        terminalScroll.addView(terminal, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         card.addView(terminalScroll);
 
-        setTerminal("Hyper iOS 0.2.2\n"
+        setTerminal("Hyper iOS 0.2.3\n"
                 + "Xiaomi 15 · dada · SM8750\n"
                 + "Locked bootloader / temporary root\n\n"
                 + "Nothing is running yet.\n"
-                + "Initialize the stage, import an iKernel runtime, run the\n"
-                + "read-only probe, or check readiness for the switch gate.");
+                + "Download the IPSW, import iKernel, or run a read-only probe.");
 
         LinearLayout buttons = new LinearLayout(this);
         buttons.setOrientation(LinearLayout.HORIZONTAL);
-        buttons.setLayoutParams(lpMargins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 10, 0, 8));
-
-        checkButton = button("Check readiness", 13f, Color.parseColor("#E6ECF7"),
-                rounded(Color.parseColor("#1B2030"), 14, Color.parseColor("#303952"), 1));
-        LinearLayout.LayoutParams leftLp = new LinearLayout.LayoutParams(0, dp(44), 1f);
-        leftLp.rightMargin = dp(5);
-        checkButton.setLayoutParams(leftLp);
-        checkButton.setOnClickListener(v -> onCheckTapped());
-        buttons.addView(checkButton);
-
-        GradientDrawable probeBg = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                new int[]{Color.parseColor("#0A84FF"), Color.parseColor("#2E9BFF")});
-        probeBg.setCornerRadius(dp(14));
-        probeButton = button("Run read-only probe", 13f, Color.WHITE, probeBg);
-        LinearLayout.LayoutParams rightLp = new LinearLayout.LayoutParams(0, dp(44), 1f);
-        rightLp.leftMargin = dp(5);
-        probeButton.setLayoutParams(rightLp);
+        buttons.setLayoutParams(margins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 12, 0, 0));
+        probeButton = filledButton("Run probe");
+        LinearLayout.LayoutParams probeLp = new LinearLayout.LayoutParams(0, dp(44), 1f);
+        probeLp.rightMargin = dp(5);
+        probeButton.setLayoutParams(probeLp);
         probeButton.setOnClickListener(v -> onProbeTapped());
         buttons.addView(probeButton);
-
+        returnButton = tertiaryButton("Return to HyperOS");
+        LinearLayout.LayoutParams returnLp = new LinearLayout.LayoutParams(0, dp(44), 1f);
+        returnLp.leftMargin = dp(5);
+        returnButton.setLayoutParams(returnLp);
+        returnButton.setOnClickListener(v -> confirmReturn());
+        buttons.addView(returnButton);
         card.addView(buttons);
-        page.addView(card);
+        terminalPage.addView(card);
+
+        LinearLayout safety = new LinearLayout(this);
+        safety.setOrientation(LinearLayout.VERTICAL);
+        safety.setBackground(rounded(COL_SURFACE, 24, 0, 0));
+        safety.setPadding(dp(16), dp(14), dp(16), dp(14));
+        safety.setLayoutParams(margins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 0, 0, 12));
+        safety.addView(textView("Locked-bootloader safety", 14f, COL_ON_SURFACE, FONT_MEDIUM));
+        TextView safetyText = textView(
+                "No flashing, remounts or partition writes. Side keys are never grabbed. Return sends SIGTERM only to a verified recorded iKernel PID. The IPSW stays in Downloads for resets.",
+                12f, COL_ON_SURFACE_VARIANT, FONT);
+        safetyText.setLineSpacing(0, 1.12f);
+        safety.addView(safetyText, margins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 4, 0, 0));
+        terminalPage.addView(safety);
     }
 
-    // ------------------------------------------------------------------ behaviour
+    // ------------------------------------------------------------------ shared state / output
 
     private void setTerminal(String text) {
         if (terminal == null) {
@@ -574,39 +783,40 @@ public class MainActivity extends Activity {
         int color = ready ? COL_GREEN : COL_AMBER;
         stageBadge.setText(ready ? "STAGE READY" : "STAGE PENDING");
         stageBadge.setTextColor(color);
-        stageBadge.setBackground(rounded(withAlpha(color, 0.14f), 999, withAlpha(color, 0.28f), 1));
+        stageBadge.setBackground(rounded(withAlpha(color, 0.16f), 999, 0, 0));
     }
 
-    private void setBusy(boolean nowBusy, String action) {
-        busy = nowBusy;
+    private void setActionBusy(boolean nowBusy, String action) {
+        actionBusy = nowBusy;
         if (checkButton != null) {
             checkButton.setEnabled(!nowBusy);
-            checkButton.setAlpha(nowBusy ? 0.5f : 1f);
-            checkButton.setText("probe".equals(action) && nowBusy ? "Check readiness" : (nowBusy ? "Checking…" : "Check readiness"));
-        }
-        if (probeButton != null) {
-            probeButton.setEnabled(!nowBusy);
-            probeButton.setAlpha(nowBusy ? 0.5f : 1f);
-            probeButton.setText(nowBusy && "probe".equals(action) ? "Probing…" : "Run read-only probe");
+            checkButton.setAlpha(nowBusy ? 0.45f : 1f);
+            checkButton.setText(nowBusy && "check".equals(action) ? "Checking…" : "Check");
         }
         if (switchButton != null) {
             switchButton.setEnabled(!nowBusy);
-            switchButton.setAlpha(nowBusy ? 0.55f : 1f);
+            switchButton.setAlpha(nowBusy ? 0.45f : 1f);
+        }
+        if (probeButton != null) {
+            probeButton.setEnabled(!nowBusy);
+            probeButton.setAlpha(nowBusy ? 0.45f : 1f);
+            probeButton.setText(nowBusy && "probe".equals(action) ? "Probing…" : "Run probe");
         }
         if (stageButton != null) {
             stageButton.setEnabled(!nowBusy);
-            stageButton.setAlpha(nowBusy ? 0.5f : 1f);
-            stageButton.setText(nowBusy && "stage".equals(action) ? "Initializing…" : "Initialize stage");
+            stageButton.setAlpha(nowBusy ? 0.45f : 1f);
+            stageButton.setText(nowBusy && "stage".equals(action) ? "Staging…" : "Initialize stage");
         }
         if (importButton != null) {
             importButton.setEnabled(!nowBusy);
-            importButton.setAlpha(nowBusy ? 0.5f : 1f);
+            importButton.setAlpha(nowBusy ? 0.45f : 1f);
             importButton.setText(nowBusy && "import".equals(action) ? "Importing…" : "Import runtime");
         }
         if (returnButton != null) {
             returnButton.setEnabled(!nowBusy);
-            returnButton.setAlpha(nowBusy ? 0.5f : 1f);
+            returnButton.setAlpha(nowBusy ? 0.45f : 1f);
         }
+        updateIpswUi();
     }
 
     private void toast(String message) {
@@ -614,25 +824,391 @@ public class MainActivity extends Activity {
     }
 
     private void showDialog(String title, String message) {
-        AlertDialog dialog = new AlertDialog.Builder(this)
+        new AlertDialog.Builder(this)
                 .setTitle(title)
                 .setMessage(message)
                 .setPositiveButton("OK", null)
-                .create();
-        dialog.show();
-        android.util.Log.i("HyperIOS", "dialog shown: " + title);
+                .show();
     }
 
-    private void onProbeTapped() {
-        if (busy) {
+    // ------------------------------------------------------------------ IPSW download / verify
+
+    private void updateIpswUi() {
+        if (ipswStatus == null || ipswButton == null || ipswSecondary == null) {
             return;
         }
-        setBusy(true, "probe");
+        ipswStatus.setText(ipswMessage);
+        int progressColor = COL_PRIMARY;
+        switch (ipswState) {
+            case "downloading":
+                ipswStatus.setTextColor(COL_ON_SURFACE_VARIANT);
+                showIpswProgress(ipswTotal > 0 ? (int) Math.min(1000, (1000L * ipswDownloaded) / ipswTotal) : 0, progressColor);
+                ipswButton.setText("Downloading…");
+                ipswButton.setEnabled(false);
+                ipswButton.setAlpha(0.55f);
+                ipswSecondary.setText("Cancel");
+                ipswSecondary.setEnabled(true);
+                ipswSecondary.setAlpha(1f);
+                break;
+            case "verifying":
+                ipswStatus.setTextColor(COL_ON_SURFACE_VARIANT);
+                showIpswProgress(ipswTotal > 0 ? (int) Math.min(1000, (1000L * ipswDownloaded) / ipswTotal) : 0, progressColor);
+                ipswButton.setText("Verifying…");
+                ipswButton.setEnabled(false);
+                ipswButton.setAlpha(0.55f);
+                ipswSecondary.setText("Open Downloads");
+                ipswSecondary.setEnabled(true);
+                ipswSecondary.setAlpha(1f);
+                break;
+            case "ready":
+                ipswStatus.setTextColor(COL_GREEN);
+                hideIpswProgress();
+                ipswButton.setText("IPSW ready");
+                ipswButton.setEnabled(false);
+                ipswButton.setAlpha(0.55f);
+                ipswSecondary.setText("Open Downloads");
+                ipswSecondary.setEnabled(true);
+                ipswSecondary.setAlpha(1f);
+                break;
+            case "incomplete":
+            case "invalid":
+            case "error":
+                ipswStatus.setTextColor(COL_ERROR);
+                hideIpswProgress();
+                ipswButton.setText("Open Downloads");
+                ipswButton.setEnabled(true);
+                ipswButton.setAlpha(1f);
+                ipswSecondary.setText("Check again");
+                ipswSecondary.setEnabled(true);
+                ipswSecondary.setAlpha(1f);
+                break;
+            case "checking":
+                ipswStatus.setTextColor(COL_ON_SURFACE_VARIANT);
+                hideIpswProgress();
+                ipswButton.setText("Checking…");
+                ipswButton.setEnabled(false);
+                ipswButton.setAlpha(0.55f);
+                ipswSecondary.setText("Open Downloads");
+                ipswSecondary.setEnabled(true);
+                ipswSecondary.setAlpha(1f);
+                break;
+            case "none":
+            default:
+                ipswStatus.setTextColor(COL_ON_SURFACE_VARIANT);
+                hideIpswProgress();
+                ipswButton.setText("Download IPSW");
+                ipswButton.setEnabled(!actionBusy);
+                ipswButton.setAlpha(1f);
+                ipswSecondary.setText("Open Downloads");
+                ipswSecondary.setEnabled(true);
+                ipswSecondary.setAlpha(1f);
+                break;
+        }
+    }
+
+    private void showIpswProgress(int value, int color) {
+        ipswProgress.setProgress(value);
+        ipswProgress.setProgressTintList(ColorStateList.valueOf(color));
+        ipswProgress.setVisibility(View.VISIBLE);
+    }
+
+    private void hideIpswProgress() {
+        ipswProgress.setVisibility(View.GONE);
+    }
+
+    private void refreshIpswState(boolean forceVerify) {
+        if (destroyed) {
+            return;
+        }
+        ui.removeCallbacks(pollDownloadRunnable);
+
+        long saved = downloadId >= 0 ? downloadId : IpswManager.savedDownloadId(this);
+        if (saved >= 0) {
+            downloadId = saved;
+            IpswManager.DownloadStatus status = IpswManager.queryDownload(this, downloadId);
+            if (status.state == IpswManager.State.ACTIVE) {
+                setIpswDownloading(status.downloaded, status.total);
+                schedulePoll();
+                return;
+            }
+            if (status.state == IpswManager.State.SUCCESS) {
+                IpswManager.clearDownloadId(this);
+                downloadId = -1;
+                ipswState = "verifying";
+                ipswMessage = "Download finished · checking Downloads…";
+                verifying = false;
+                ipswDownloaded = 0;
+                updateIpswUi();
+                ui.postDelayed(() -> {
+                    if (!destroyed && resumed) {
+                        refreshIpswState(true);
+                    }
+                }, 900);
+                return;
+            }
+            if (status.state == IpswManager.State.FAILED) {
+                IpswManager.clearDownloadId(this);
+                downloadId = -1;
+                setIpswError(IpswManager.failureText(status.reason));
+                return;
+            }
+            IpswManager.clearDownloadId(this);
+            downloadId = -1;
+        }
+
+        IpswManager.Cached cached = IpswManager.findCached(this);
+        if (cached == null) {
+            ipswUri = null;
+            ipswState = "none";
+            ipswMessage = "Not in Downloads yet. " + IpswManager.humanBytes(IpswManager.SIZE_BYTES)
+                    + " · saved to your normal Download folder and reused on reset.";
+            updateIpswUi();
+            return;
+        }
+        ipswUri = cached.uri;
+        if (!cached.sizeMatches()) {
+            ipswState = "incomplete";
+            ipswMessage = "Found a different-sized file in Downloads ("
+                    + IpswManager.humanBytes(cached.size) + "). Delete or rename "
+                    + IpswManager.FILE_NAME + " in Downloads, then check again.";
+            updateIpswUi();
+            return;
+        }
+        if (!forceVerify && verifying && cached.uri.equals(ipswUri)) {
+            ipswState = "verifying";
+            updateIpswUi();
+            return;
+        }
+        if (!forceVerify && IpswManager.isVerified(this, cached.uri)) {
+            ipswState = "ready";
+            ipswMessage = "Cached in Downloads · SHA-256 verified · reused on reset";
+            updateIpswUi();
+            return;
+        }
+        startIpswVerify(cached.uri);
+    }
+
+    private void startIpswVerify(Uri uri) {
+        final int token = ++verifyToken;
+        verifying = true;
+        ipswState = "verifying";
+        ipswDownloaded = 0;
+        ipswTotal = IpswManager.SIZE_BYTES;
+        ipswMessage = "Verifying SHA-256 in Downloads…";
+        updateIpswUi();
+        io.execute(() -> {
+            IpswManager.VerifyResult result = IpswManager.verify(this, uri, (done, total) -> ui.post(() -> {
+                if (destroyed || token != verifyToken) {
+                    return;
+                }
+                ipswDownloaded = done;
+                ipswTotal = total;
+                ipswMessage = "Verifying SHA-256 · " + IpswManager.humanBytes(done) + " / "
+                        + IpswManager.humanBytes(total);
+                updateIpswUi();
+            }));
+            ui.post(() -> {
+                if (destroyed || token != verifyToken) {
+                    return;
+                }
+                verifying = false;
+                if (result.error != null) {
+                    IpswManager.setVerified(this, uri, false);
+                    ipswState = "error";
+                    ipswMessage = "Could not verify the IPSW: " + result.error;
+                } else if (result.ok) {
+                    IpswManager.setVerified(this, uri, true);
+                    ipswState = "ready";
+                    ipswMessage = "Cached in Downloads · SHA-256 verified · reused on reset";
+                } else {
+                    IpswManager.setVerified(this, uri, false);
+                    ipswState = "invalid";
+                    String actual = result.actual == null || result.actual.length() < 12
+                            ? "?" : result.actual.substring(0, 12);
+                    ipswMessage = "SHA-256 mismatch (got " + actual + "…). Delete or rename "
+                            + IpswManager.FILE_NAME + " in Downloads, then download again.";
+                }
+                updateIpswUi();
+            });
+        });
+    }
+
+    private void setIpswError(String message) {
+        ipswState = "error";
+        ipswMessage = message;
+        verifying = false;
+        updateIpswUi();
+    }
+
+    private void setIpswDownloading(long downloaded, long total) {
+        long now = System.currentTimeMillis();
+        if (total <= 0) {
+            total = IpswManager.SIZE_BYTES;
+        }
+        if (lastPollTime > 0 && downloaded >= lastPollBytes) {
+            double dt = (now - lastPollTime) / 1000.0;
+            if (dt > 0.2) {
+                double instant = (downloaded - lastPollBytes) / dt;
+                ipswSpeed = ipswSpeed <= 0 ? instant : ipswSpeed * 0.7 + instant * 0.3;
+            }
+        }
+        lastPollBytes = downloaded;
+        lastPollTime = now;
+        ipswState = "downloading";
+        ipswDownloaded = downloaded;
+        ipswTotal = total;
+        int percent = (int) Math.min(100, (100L * downloaded) / total);
+        StringBuilder text = new StringBuilder();
+        text.append("Downloading to Downloads · ").append(percent).append("% · ")
+                .append(IpswManager.humanBytes(downloaded)).append(" / ")
+                .append(IpswManager.humanBytes(total));
+        if (ipswSpeed > 0) {
+            text.append(" · ").append(IpswManager.humanBytes((long) ipswSpeed)).append("/s");
+        }
+        ipswMessage = text.toString();
+        updateIpswUi();
+    }
+
+    private final Runnable pollDownloadRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (destroyed || !resumed || downloadId < 0) {
+                return;
+            }
+            IpswManager.DownloadStatus status = IpswManager.queryDownload(MainActivity.this, downloadId);
+            if (status.state == IpswManager.State.ACTIVE) {
+                setIpswDownloading(status.downloaded, status.total);
+                ui.postDelayed(this, 750);
+            } else if (status.state == IpswManager.State.SUCCESS) {
+                IpswManager.clearDownloadId(MainActivity.this);
+                downloadId = -1;
+                ipswState = "verifying";
+                ipswMessage = "Download finished · checking Downloads…";
+                updateIpswUi();
+                ui.postDelayed(() -> {
+                    if (!destroyed && resumed) {
+                        refreshIpswState(true);
+                    }
+                }, 900);
+            } else if (status.state == IpswManager.State.FAILED) {
+                IpswManager.clearDownloadId(MainActivity.this);
+                downloadId = -1;
+                setIpswError(IpswManager.failureText(status.reason));
+            } else {
+                IpswManager.clearDownloadId(MainActivity.this);
+                downloadId = -1;
+                refreshIpswState(false);
+            }
+        }
+    };
+
+    private void schedulePoll() {
+        ui.removeCallbacks(pollDownloadRunnable);
+        if (resumed && downloadId >= 0) {
+            ui.postDelayed(pollDownloadRunnable, 500);
+        }
+    }
+
+    private void onIpswPrimary() {
+        if ("none".equals(ipswState)) {
+            confirmIpswDownload();
+        } else if ("incomplete".equals(ipswState) || "invalid".equals(ipswState) || "error".equals(ipswState)) {
+            openDownloadsFolder();
+        }
+    }
+
+    private void onIpswSecondary() {
+        if ("downloading".equals(ipswState)) {
+            confirmIpswCancel();
+        } else if ("incomplete".equals(ipswState) || "invalid".equals(ipswState) || "error".equals(ipswState)) {
+            refreshIpswState(true);
+        } else {
+            openDownloadsFolder();
+        }
+    }
+
+    private void openDownloadsFolder() {
+        try {
+            Intent intent = new Intent(DownloadManager.ACTION_VIEW_DOWNLOADS);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+        } catch (Exception e) {
+            toast("No Downloads app available");
+        }
+    }
+
+    private void confirmIpswDownload() {
+        long available = IpswManager.availableBytes(this);
+        StringBuilder message = new StringBuilder();
+        message.append("Download iOS ").append(IpswManager.VERSION).append(" (").append(IpswManager.BUILD)
+                .append(") for ").append(IpswManager.DEVICE_NAME).append("?\n\n")
+                .append(IpswManager.humanBytes(IpswManager.SIZE_BYTES))
+                .append(" from Apple's CDN, saved to your normal Download folder as\n")
+                .append(IpswManager.FILE_NAME).append(".\n\n")
+                .append("It stays in Downloads and is reused for image prep and resets after SHA-256 verification. ")
+                .append("Android's DownloadManager keeps it running in the background. Wi-Fi is recommended.");
+        if (available > 0) {
+            message.append("\n\nFree space now: ").append(IpswManager.humanBytes(available));
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Download IPSW?")
+                .setMessage(message.toString())
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Download", (dialog, which) -> startIpswDownload())
+                .show();
+    }
+
+    private void startIpswDownload() {
+        long available = IpswManager.availableBytes(this);
+        if (available > 0 && available < IpswManager.SIZE_BYTES + (1L << 30)) {
+            showDialog("Not enough free space",
+                    "This download needs " + IpswManager.humanBytes(IpswManager.SIZE_BYTES)
+                            + " plus about 1 GiB headroom. Free space now: "
+                            + IpswManager.humanBytes(available) + ".");
+            return;
+        }
+        long id = IpswManager.enqueueDownload(this);
+        if (id < 0) {
+            setIpswError("Could not start Android's DownloadManager. Check that Downloads is available.");
+            return;
+        }
+        downloadId = id;
+        IpswManager.saveDownloadId(this, id);
+        lastPollBytes = 0;
+        lastPollTime = 0;
+        ipswSpeed = 0;
+        setIpswDownloading(0, IpswManager.SIZE_BYTES);
+        schedulePoll();
+        toast("Download started · saved to Downloads");
+    }
+
+    private void confirmIpswCancel() {
+        new AlertDialog.Builder(this)
+                .setTitle("Cancel IPSW download?")
+                .setMessage("The partial download will be removed from Downloads. You can start it again later.")
+                .setNegativeButton("Keep downloading", null)
+                .setPositiveButton("Cancel download", (dialog, which) -> {
+                    IpswManager.removeDownload(this, downloadId);
+                    IpswManager.clearDownloadId(this);
+                    downloadId = -1;
+                    ipswSpeed = 0;
+                    refreshIpswState(false);
+                })
+                .show();
+    }
+
+    // ------------------------------------------------------------------ runtime actions
+
+    private void onProbeTapped() {
+        if (actionBusy) {
+            return;
+        }
+        setActionBusy(true, "probe");
         setTerminal("$ sh hyperios-ctl.sh probe\n\nRunning read-only probe…");
         io.execute(() -> {
             RootShell.Result result = ScriptStore.runScript(this, "probe", true, 30);
             ui.post(() -> {
-                setBusy(false, "probe");
+                setActionBusy(false, "probe");
                 String header = "$ sh hyperios-ctl.sh probe\n"
                         + "(exit " + result.exitCode + ", " + (result.usedRoot ? "root" : "no root") + ")\n\n";
                 setTerminal(header + result.output + "\n\nSaved: reports/probe-latest.txt");
@@ -642,16 +1218,21 @@ public class MainActivity extends Activity {
     }
 
     private void onCheckTapped() {
-        if (busy) {
+        if (actionBusy) {
             return;
         }
         runCheck(true, false);
     }
 
-    // ------------------------------------------------------------------ stage / runtime / return
+    private void onSwitchTapped() {
+        if (actionBusy) {
+            return;
+        }
+        runCheck(true, true);
+    }
 
     private void confirmInitializeStage() {
-        if (busy) {
+        if (actionBusy) {
             return;
         }
         new AlertDialog.Builder(this)
@@ -665,7 +1246,7 @@ public class MainActivity extends Activity {
     }
 
     private void runInitializeStage() {
-        setBusy(true, "stage");
+        setActionBusy(true, "stage");
         setTerminal("$ sh hyperios-ctl.sh stage\n\nInitializing stage directories…");
         io.execute(() -> {
             RootShell.Result stageResult = ScriptStore.runScript(this, "stage", true, 20);
@@ -673,7 +1254,7 @@ public class MainActivity extends Activity {
             boolean ready = !checkResult.timedOut && checkResult.exitCode == 0
                     && checkResult.output.contains("verdict=ready");
             ui.post(() -> {
-                setBusy(false, "stage");
+                setActionBusy(false, "stage");
                 String combined = "$ sh hyperios-ctl.sh stage\n"
                         + "(exit " + stageResult.exitCode + ", " + (stageResult.usedRoot ? "root" : "no root") + ")\n\n"
                         + stageResult.output
@@ -689,7 +1270,7 @@ public class MainActivity extends Activity {
     }
 
     private void pickRuntimePackage() {
-        if (busy) {
+        if (actionBusy) {
             return;
         }
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
@@ -733,13 +1314,13 @@ public class MainActivity extends Activity {
                         + "/data/local/tmp/hyperios/runtime and /data/local/tmp/hyperios/bin/hyperios-launch.\n\n"
                         + "Only the stage folder is written. No system, boot or block device is touched.")
                 .setNegativeButton("Cancel", null)
-                .setPositiveButton("Import", (dialog, which) -> runRuntimeImport(uri, name))
+                .setPositiveButton("Import", (dialog, which) -> runRuntimeImport(uri))
                 .show();
     }
 
-    private void runRuntimeImport(Uri uri, String displayName) {
-        setBusy(true, "import");
-        setTerminal("Importing " + displayName + "…\n\nCopying selected package into app-private storage.");
+    private void runRuntimeImport(Uri uri) {
+        setActionBusy(true, "import");
+        setTerminal("Importing runtime package…\n\nCopying selected package into app-private storage.");
         final Uri importUri = uri;
         io.execute(() -> {
             File dest = ScriptStore.importFile(this);
@@ -767,7 +1348,7 @@ public class MainActivity extends Activity {
                 dest.delete();
                 final String message = copyError;
                 ui.post(() -> {
-                    setBusy(false, "import");
+                    setActionBusy(false, "import");
                     setTerminal("Import failed:\n\n" + message);
                     showDialog("Import failed", message);
                 });
@@ -782,7 +1363,7 @@ public class MainActivity extends Activity {
             boolean ready = !check.timedOut && check.exitCode == 0
                     && check.output.contains("verdict=ready");
             ui.post(() -> {
-                setBusy(false, "import");
+                setActionBusy(false, "import");
                 String combined = "$ sh hyperios-ctl.sh install-runtime <package>\n"
                         + "(exit " + install.exitCode + ", " + (install.usedRoot ? "root" : "no root") + ")\n\n"
                         + install.output
@@ -798,7 +1379,7 @@ public class MainActivity extends Activity {
     }
 
     private void confirmReturn() {
-        if (busy) {
+        if (actionBusy) {
             return;
         }
         new AlertDialog.Builder(this)
@@ -811,12 +1392,12 @@ public class MainActivity extends Activity {
     }
 
     private void runReturn() {
-        setBusy(true, "return");
+        setActionBusy(true, "return");
         setTerminal("$ sh hyperios-ctl.sh return\n\nChecking the recorded session pid…");
         io.execute(() -> {
             RootShell.Result result = ScriptStore.runScript(this, "return", true, 15);
             ui.post(() -> {
-                setBusy(false, "return");
+                setActionBusy(false, "return");
                 String header = "$ sh hyperios-ctl.sh return\n"
                         + "(exit " + result.exitCode + ", " + (result.usedRoot ? "root" : "no root") + ")\n\n";
                 setTerminal(header + result.output);
@@ -825,26 +1406,18 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void onSwitchTapped() {
-        if (busy) {
-            return;
-        }
-        runCheck(true, true);
-    }
-
     private void runCheck(boolean showResultDialog, boolean switchIntent) {
-        setBusy(true, "check");
+        setActionBusy(true, "check");
         setTerminal("$ sh hyperios-ctl.sh check\n\nChecking device profile, root, stage, runtime and image…");
         io.execute(() -> {
             RootShell.Result result = ScriptStore.runScript(this, "check", true, 25);
             boolean ready = !result.timedOut && result.exitCode == 0 && result.output.contains("verdict=ready");
             ui.post(() -> {
-                setBusy(false, "check");
+                setActionBusy(false, "check");
                 String header = "$ sh hyperios-ctl.sh check\n"
                         + "(exit " + result.exitCode + ", " + (result.usedRoot ? "root" : "no root") + ")\n\n";
                 setTerminal(header + result.output);
                 setStageBadge(ready);
-
                 if (!showResultDialog) {
                     return;
                 }

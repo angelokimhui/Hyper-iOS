@@ -1,0 +1,22 @@
+# Pinned Apple IPSW for the Hyper iOS image workflow (iDroid v0.12.0 default firmware).
+# Downloaded by the user through the app / Android DownloadManager into the phone's normal
+# shared Download folder. Never committed, uploaded as an artifact or bundled in the APK.
+schema = 1
+
+[ipsw]
+device = "iPhone14,7"
+device_name = "iPhone 14"
+system = "iOS"
+version = "27.2.1"
+build = "24B156"
+file_name = "iPhone14,7_27.2.1_24B156_Restore.ipsw"
+url = "https://updates.cdn-apple.com/2026FallFCS/c88fcdd7-5c0b-4f57-81f3-42fc081327fc/iPhone14,7_27.2.1_24B156_Restore.ipsw"
+size_bytes = 11435790353
+sha256 = "ebff2c5b5f11cf3d77fae9e1e3d245548e46b741cfc39d121ba1f1e87f56f854"
+sha1 = "1bec373e71369bc58e960ee20a9e00a95ce0edb8"
+md5 = "6a6ed555f4a9b6b8300b48b433be8bfc"
+released = "2026-11-09T18:27:15Z"
+download_dir = "Download"        # /storage/emulated/0/Download (shared Downloads collection)
+reuse_on_reset = true            # verify size + sha256 and reuse; never re-download automatically
+verify = "size+sha256"
+pins_from = ["ipsw.me API (iPhone14,7 24B156)", "Apple CDN HEAD content-length", "tiann/iDroid v0.12.0 app/src/dev/idroid/panel/Device.java"]

@@ -139,9 +139,9 @@ public class HeroArtworkView extends View {
 
         // Tiny HANDOFF label above the arrow.
         paint.setTextAlign(Paint.Align.CENTER);
-        paint.setTextSize(dp(7.5f));
+        paint.setTextSize(dp(6.2f));
         paint.setColor(0x99D5DDF0);
-        canvas.drawText("HANDOFF", (arrowStart + arrowEnd) / 2f, arrowY - dp(9), paint);
+        canvas.drawText("HANDOFF", (arrowStart + arrowEnd) / 2f, arrowY - dp(8), paint);
 
         // ---- iOS phone (right) ----
         final RectF rightPhone = new RectF(w * 0.60f, h * 0.10f, w * 0.90f, h * 0.83f);
@@ -191,7 +191,7 @@ public class HeroArtworkView extends View {
 
         // Labels under the phones.
         paint.setTextAlign(Paint.Align.CENTER);
-        paint.setTextSize(dp(9.5f));
+        paint.setTextSize(dp(7.8f));
         paint.setColor(0xDDDCE3F2);
         canvas.drawText("HyperOS", leftPhone.centerX(), h * 0.945f, paint);
         paint.setColor(0xFFFFFFFF);

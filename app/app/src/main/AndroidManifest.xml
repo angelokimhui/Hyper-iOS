@@ -1,9 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- No INTERNET, storage, reboot, install-packages or system permissions are requested.
-         The app only reads device facts and runs the bundled read-only probe / stage gate
-         through root when the user taps an action. -->
+    <!-- INTERNET is used only for the user-initiated Apple IPSW download into the shared
+         Download folder (system DownloadManager). No storage, reboot, install-packages or
+         system permissions are requested. -->
+    <uses-permission android:name="android.permission.INTERNET" />
 
     <application
         android:allowBackup="false"
