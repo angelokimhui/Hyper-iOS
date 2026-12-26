@@ -331,7 +331,24 @@ cmd_start() {
      tr '\0' ' ' < "/proc/$_ik/cmdline" 2>/dev/null | grep -qE 'hyperios|ikernel'; then
     refuse "an iKernel session is already running (pid $_ik); return to HyperOS first"
   fi
+  # RescueParty counts repeated system_server restarts/returns; a second takeover within its
+  # ~10 minute window can reboot into recovery's prompt-and-wipe screen. Require a 15 minute
+  # cooldown after the last takeover start/return unless explicitly overridden.
+  _cool_file="$STAGE/logs/takeover.last"
+  if [ "${HYPERIOS_ALLOW_RAPID_SWITCH:-0}" != "1" ] && [ -r "$_cool_file" ]; then
+    _last=$(tr -d ' \t\r\n' < "$_cool_file" 2>/dev/null || true)
+    case "$_last" in
+      ''|*[!0-9]*) ;;
+      *)
+        _now=$(date +%s 2>/dev/null || echo 0)
+        if [ "$_now" -gt 0 ] && [ "$_now" -ge "$_last" ] && [ $((_now - _last)) -lt 900 ]; then
+          refuse "takeover cooldown: last takeover was $((_now - _last))s ago; wait $((900 - (_now - _last)))s (RescueParty protection; override HYPERIOS_ALLOW_RAPID_SWITCH=1)"
+        fi
+        ;;
+    esac
+  fi
   rm -f "$RETURN_FILE" "$OK_FILE" "$STAGE/logs/display_ok" "$STAGE/logs/calib.bin" "$STAGE/logs/hfc.bin" 2>/dev/null || true
+  date +%s > "$_cool_file" 2>/dev/null || true
 
   _setsid=$(command -v setsid 2>/dev/null || true)
   [ -n "$_setsid" ] || _setsid=/system/bin/setsid
@@ -401,6 +418,7 @@ restore_hyperos() {
     fi
   fi
   rm -f "$SESSION_FILE" "$PID_FILE" "$RETURN_FILE" "$OK_FILE" 2>/dev/null || true
+  date +%s > "$STAGE/logs/takeover.last" 2>/dev/null || true
 }
 
 cmd_run() {
