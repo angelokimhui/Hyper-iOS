@@ -92,8 +92,8 @@ iDroid's iKernel does **not** write to DRM/KMS itself. It serves a hostlink pane
 
 - On start iKernel sends `IDPW` (power/refresh), and frames as `IDFB` messages: `width`, `height`, then `width * height` RGBA pixels (see iDroid `kernel/hostlink.h` and `app/.../PanelLink.java`). With no GPU host it is the CoreAnimation software framebuffer path.
 - The host client sends `IDTC` touch events, `IDKY` key events (volume/power/home), optional `IDCR` wheel and sensor messages back on the same connection.
-- **Hyper iOS next step:** add a foreground `PanelLink` client + full-screen `SurfaceView` in the app (connect loopback 27042 or a stage socket), present each `IDFB` frame scaled from guest `1170x2532@3` to the physical `1200x2670` panel, map `MotionEvent` to guest `IDTC` coordinates, send volume/power key usage to `IDKY`, and keep a persistent notification so Android does not freeze the session. Start/stop via `Switch to iOS` / `Return to HyperOS`.
-- This needs no GPU libraries and should show SpringBoard/Lock Screen on the Xiaomi 15 first; expect moderate FPS (CPU/software composition).
+- **Implemented in v0.4.0:** `PanelLinkClient.java` connects to `127.0.0.1:27042`, reads `IDFB` RGBA frames and `IDPW` power, sends `IDTM`+`IDTC` touch and `IDKY` volume keys; `SessionActivity` full-screen SurfaceView/buffer presents frames scaled from guest `1170x2532@3` to the physical `1200x2670` panel and offers Return (button, Back, or Volume Up+Down hold) which runs `hyperios-ctl.sh return`. A Termux panel-link test captured the live iOS Home Screen at 1170×2532 from the running iKernel before the app view was wired.
+- This needs no GPU libraries and shows SpringBoard (software/CPU composition) on the Xiaomi 15; expect moderate FPS. A foreground service/notification for the session and the takeover service-stop layer are still to be added.
 
 ### Layer 2 — GPU acceleration: Metal → Vulkan on Adreno 830
 

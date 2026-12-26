@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.0 — 2026-12-26
+
+### Added
+
+- **Visible iKernel session (panel-link client):** `Switch to iOS` now opens a full-screen `SessionActivity` that connects to iKernel's panel link (`127.0.0.1:27042`), decodes `IDFB` RGBA frames (0.4.0 uses a double-buffered Bitmap + SurfaceView, scaled 1170×2532 → 1200×2670), sends touch input as `IDTM` + `IDTC` records, forwards volume keys as `IDKY` consumer-page usage, and keeps the screen awake from `IDPW`.
+- **Return while in session:** on-screen **Return** button, Back, or holding **Volume Up + Volume Down** (~1.5 s) runs `hyperios-ctl.sh return`; the guest volume keys are still forwarded. `PanelLinkClient.java` is a clean-room implementation from iDroid's protocol description (no iDroid source copied).
+- On-device verification before app wiring: a Termux panel-link client connected to the running iKernel session and captured the rendered iOS Home Screen at 1170×2532 (Weather, Calendar, FaceTime, Photos, Camera, Mail, Notes, Clock, Maps, Videos, News, App Store, Games, Health, Wallet, Settings, dock).
+- Still hosted (HyperOS alive): gesture navigation can still intercept edge swipes until takeover stops the HyperOS framework; see docs/hardware-handoff.md §5.
+- App version 0.4.0 (versionCode 14).
+
 ## 0.3.1 — 2026-12-26
 
 ### Fixed

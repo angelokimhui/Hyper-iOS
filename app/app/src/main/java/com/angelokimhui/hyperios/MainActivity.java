@@ -214,7 +214,7 @@ public class MainActivity extends Activity {
         if (!last.isEmpty()) {
             setTerminal("$ sh hyperios-ctl.sh probe\n\n" + last);
         } else {
-            setTerminal("Hyper iOS 0.3.1\n"
+            setTerminal("Hyper iOS 0.4.0\n"
                     + "Xiaomi 15 · dada · SM8750\n"
                     + "Locked bootloader / temporary root\n\n"
                     + "Nothing is running yet.\n"
@@ -784,7 +784,7 @@ public class MainActivity extends Activity {
     }
 
     private void buildIosPage(DeviceFacts f) {
-        addTabHeader(iosPage, "HYPER iOS  ·  DADA", "v0.3.1", COL_PRIMARY,
+        addTabHeader(iosPage, "HYPER iOS  ·  DADA", "v0.4.0", COL_PRIMARY,
                 "Hyper iOS", "OneOS-style handoff · iDroid iKernel");
 
         // Expressive hero: compact, tonal gradient, small artwork beside the title.
@@ -1040,7 +1040,7 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         card.addView(terminalOutputScroll);
 
-        setTerminal("Hyper iOS 0.3.1\n"
+        setTerminal("Hyper iOS 0.4.0\n"
                 + "Xiaomi 15 · dada · SM8750\n"
                 + "Locked bootloader / temporary root\n\n"
                 + "Nothing is running yet.\n"
@@ -2243,6 +2243,15 @@ public class MainActivity extends Activity {
         live.append("Starting iKernel session… keep the app open. Use Return to HyperOS to stop it.\n\n");
         setTerminal(live.toString());
         toast("Starting iKernel session…");
+        ui.postDelayed(() -> {
+            if (!destroyed && sessionRunning) {
+                try {
+                    startActivity(new Intent(MainActivity.this, SessionActivity.class));
+                } catch (Exception ignored) {
+                    // Logs still show the session; SessionActivity is best-effort presentation.
+                }
+            }
+        }, 350);
         io.execute(() -> {
             RootShell.Result result = ScriptStore.runScriptStreaming(this, "switch --confirmed", true, 86400,
                     line -> ui.post(() -> {
