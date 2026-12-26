@@ -68,7 +68,15 @@ final class RootShell {
         }
     }
 
+    interface LineListener {
+        void onLine(String line);
+    }
+
     static Result run(String command, boolean preferRoot, long timeoutSeconds) {
+        return run(command, preferRoot, timeoutSeconds, null);
+    }
+
+    static Result run(String command, boolean preferRoot, long timeoutSeconds, LineListener listener) {
         boolean useRoot = preferRoot && canRoot();
         Process process = null;
         try {
@@ -87,11 +95,18 @@ final class RootShell {
             final StringBuffer buffer = new StringBuffer();
             final IOException[] readError = new IOException[1];
             Thread reader = new Thread(() -> {
-                byte[] chunk = new byte[4096];
-                try {
-                    int n;
-                    while ((n = in.read(chunk)) > 0) {
-                        buffer.append(new String(chunk, 0, n, StandardCharsets.UTF_8));
+                try (BufferedReader br = new BufferedReader(
+                        new InputStreamReader(in, StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = br.readLine()) != null) {
+                        buffer.append(line).append('\n');
+                        if (listener != null) {
+                            try {
+                                listener.onLine(line);
+                            } catch (RuntimeException ignored) {
+                                // A listener problem must not stop draining the process output.
+                            }
+                        }
                     }
                 } catch (IOException e) {
                     readError[0] = e;

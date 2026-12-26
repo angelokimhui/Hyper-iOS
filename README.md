@@ -42,7 +42,8 @@ Read [docs/architecture.md](docs/architecture.md), [docs/hardware-handoff.md](do
 | iKernel launcher | [`scripts/hyperios-launch`](scripts/hyperios-launch) reads `config/ikernel.conf`, writes `logs/session.pid`, runs `runtime/bin/ikernel --root image/root … /sbin/launchd` and logs to `logs/ikernel.log` |
 | Runtime package workflow | [`.github/workflows/ikernel.yml`](.github/workflows/ikernel.yml) (manual-only) builds iDroid's iKernel with NDK 29 and publishes a `runtime-ikernel-<ref>` prerelease |
 | IPSW download workflow | App **Download IPSW** uses Android DownloadManager to save pinned `iPhone14,7` iOS 27.2.1 (`24B156`) IPSW (11.4 GB) into the shared **Download** folder, verifies size + SHA-256, and reuses it on resets; pin in [`profiles/ipsw-iphone14-7-27.2.1.toml`](profiles/ipsw-iphone14-7-27.2.1.toml) |
-| Safety tests and policy lint | [`tests/test-safety.sh`](tests/test-safety.sh) (88 offline checks) + [`scripts/check-policy.sh`](scripts/check-policy.sh) |
+| iOS installation init | [`scripts/init-image.sh`](scripts/init-image.sh) verifies the cached IPSW (size + SHA-256), runs iDroid `fwprep install -local-ipsw` into `image/root`, writes `image/manifest.json`; **Initialize iOS** / **Reset** in the app; stage-only |
+| Safety tests and policy lint | [`tests/test-safety.sh`](tests/test-safety.sh) (110 offline checks) + [`scripts/check-policy.sh`](scripts/check-policy.sh) |
 | Hyper iOS Android app | Java, zero external dependencies; built by GitHub Actions; signed with a public update-stable keystore |
 | CI + release workflows | [`.github/workflows/ci.yml`](.github/workflows/ci.yml), [`.github/workflows/release.yml`](.github/workflows/release.yml) |
 
@@ -50,7 +51,7 @@ CI is path-filtered to save runner minutes: docs-only commits start no run, prof
 
 ### Not yet done (be honest)
 
-- **iOS image root:** the app can download the pinned IPSW into Downloads and verify it, but building `image/root` from it with iDroid's firmware tooling (`fwprep`) is not integrated yet. No IPSW, cryptex, kernelcache, dSYM or `image/root` is in this repository; the cached IPSW in Downloads is reused for resets ([docs/image-preparation.md](docs/image-preparation.md)).
+- **First-boot validation:** the IPSW download and `fwprep`-based `image/root` initialization are implemented (app **Initialize iOS** / **Reset**, or `hyperios-ctl.sh init-image`), but an iKernel session has not yet been booted on the Xiaomi 15. No IPSW, cryptex, kernelcache, dSYM or `image/root` is in this repository; the cached IPSW in Downloads is reused on resets ([docs/image-preparation.md](docs/image-preparation.md)).
 - **Hostlink bridges:** iDroid's iKernel talks to host processes over panel/audio/battery/Wi-Fi/Bluetooth sockets; the Android app does not yet host those relays. A staged iKernel can start and log, but a visible Home Screen is not expected without them.
 - **First boot:** SpringBoard, Metal, Wi-Fi/BT/radio bridges and the volume-chord return have **not** been validated on the Xiaomi 15.
 - **In-app launch:** the app's **Switch to iOS** remains a preflight gate; launching iKernel in the background needs an Android foreground session service. Until then, launch from Termux with `HYPERIOS_ENABLE_SWITCH=1`.
@@ -160,7 +161,7 @@ pm install -r app/app/build/outputs/apk/debug/app-debug.apk
 
 The app uses a **Material 3 Expressive-style** interface split into four compact bottom-navigation tabs (**iOS**, **Device**, **Terminal**, **Settings**) instead of one long scrolling page. Theme options are **System** (follows HyperOS light/dark), **Light** (white), and **Dark**, switchable in Settings.
 
-- **iOS tab** — compact gradient hero, filled **Switch to iOS** + tonal **Check** pills, the **iOS firmware** card (Download IPSW / Cancel / Open Downloads / progress + SHA verification), and the **Runtime** card (**Get latest iKernel**, **Initialize stage**, and small **Import runtime file (.tar.gz)**).
+- **iOS tab** — compact gradient hero, filled **Switch to iOS** + tonal **Check** pills, the **iOS firmware** card (Download IPSW / Cancel / Open Downloads / progress + SHA verification, plus **Initialize iOS** and **Reset** to build `image/root` from the cached IPSW with iDroid `fwprep`), and the **Runtime** card (**Get latest iKernel**, **Initialize stage**, and small **Import runtime file (.tar.gz)**).
 - **Device tab** — measured Xiaomi 15 facts plus a condensed hardware-bridge checklist.
 - **Terminal tab** — read-only shell output with **Run probe** and **Return to HyperOS** buttons and a short locked-bootloader safety note.
 - **Settings tab** — theme switcher (System / Light / Dark) and the iKernel integration switches (`config/ikernel.conf`): phone_display, panel, refresh, touch_rotate, dynamic_island, home_cores, root, log, guest_program, panel_port, panel_socket, audio_socket, gpu, bluetooth_socket, wifi_socket, battery_socket, torch_socket. **Save config** runs the stage-only `config-set`; **Reload** runs `config-get`.
@@ -168,7 +169,8 @@ The app uses a **Material 3 Expressive-style** interface split into four compact
 Actions:
 
 - **Download IPSW** — confirms, checks free space, and enqueues the pinned `iPhone14,7` iOS 27.2.1 (`24B156`) restore IPSW (11,435,790,353 bytes) through Android's system `DownloadManager` into the shared **Download** folder as `iPhone14,7_27.2.1_24B156_Restore.ipsw`. Progress stays on screen; download continues in the background with a system notification. When present in Downloads, the app checks the exact size and SHA-256 (`ebff2c5b…f854`) and reuses the verified file on later launches/resets without re-downloading. Cancel removes the partial download.
-- **Get latest iKernel** — asks GitHub for the newest `runtime-ikernel-*` prerelease of `angelokimhui/Hyper-iOS`, downloads its `hyper-ios-ikernel-*.tar.gz` asset into temporary app-private storage (64 MiB cap, size + `sha256:` digest check when provided), runs `hyperios-ctl.sh install-runtime <path>` (manifest + archive + iKernel sha256 validation) and re-checks readiness. This is the preferred runtime path.
+- **Initialize iOS / Reset** — confirms, then runs `hyperios-ctl.sh init-image [--reset]`: verifies the cached IPSW in Downloads (size + SHA-256), runs iDroid `fwprep install -local-ipsw` into a staging root under `image/`, swaps it into `image/root` and writes `image/manifest.json`. Progress streams live into the Terminal tab and `check` runs after. `--reset` rebuilds while keeping the IPSW and runtime; the old root is preserved if fwprep fails.
+- **Get latest iKernel** — asks GitHub for the newest `runtime-ikernel-*` prerelease of `angelokimhui/Hyper-iOS`, downloads its `hyper-ios-ikernel-*.tar.gz` asset (iKernel + `fwprep`) into temporary app-private storage (64 MiB cap, size + `sha256:` digest check when provided), runs `hyperios-ctl.sh install-runtime <path>` (manifest + archive + iKernel/fwprep sha256 validation) and re-checks readiness. This is the preferred runtime path.
 - **Initialize stage** — confirms, then runs `hyperios-ctl.sh stage` + `check`; creates only the six stage directories under `/data/local/tmp/hyperios`.
 - **Import runtime file** — fallback: opens Android's document picker, copies the selected iKernel `.tar.gz` into app-private storage, and runs `hyperios-ctl.sh install-runtime <path>` after confirmation, then re-checks readiness. The package is validated (manifest, sha256, safe entries) and only the stage is written.
 - **Return to HyperOS** — confirms, then runs `hyperios-ctl.sh return` (`SIGTERM` to a verified recorded iKernel PID, or a safe "idle" message).
@@ -185,7 +187,7 @@ The runtime package is built from upstream iDroid source on demand — it is **n
 # On GitHub: Actions → ikernel-runtime → Run workflow (ref: v0.12.0, publish: true)
 # It builds with NDK 29 and publishes a prerelease:
 #   https://github.com/angelokimhui/Hyper-iOS/releases/tag/runtime-ikernel-v0.12.0
-# Asset: hyper-ios-ikernel-v0.12.0.tar.gz (GPL-3.0 iKernel + LICENSE + SOURCE + runtime.manifest)
+# Asset: hyper-ios-ikernel-v0.12.0.tar.gz (GPL-3.0 iKernel + fwprep + LICENSE + SOURCE + runtime.manifest)
 
 # Or install from Termux after downloading the tarball:
 su -c 'sh scripts/hyperios-ctl.sh install-runtime /path/to/hyper-ios-ikernel-v0.12.0.tar.gz'
@@ -246,7 +248,7 @@ Full credits and license notes: [CREDITS.md](CREDITS.md). Upstream pin notes: [d
 
 ## Roadmap
 
-1. **Prepare `image/root` + `image/manifest.json`** from the IPSW in Downloads using iDroid's `fwprep` (on-device, user-initiated; no Apple files in git) and make `check` pass end-to-end. The app's IPSW download + SHA-256 cache step is already in place.
+1. **Validate the first real `image/root` boot** on the Xiaomi 15 (IPSW download, SHA-256 cache and `fwprep` init are in place; no Apple files in git).
 2. **Host the hostlink relays** (panel/touch display, audio, battery, Wi-Fi, Bluetooth) on the Xiaomi 15 and add a foreground session service so the app can launch iKernel without being frozen.
 3. **Bring up 2D display + touch** under iKernel with HyperOS still alive; verify first frame and the return hook on real hardware; then enable `/dev/kgsl-3d0` + `/dev/udmabuf` through Turnip + `metal2vulkan` on Adreno 830 v2 and record first flip/frame counters.
 4. **Bridge Wi-Fi and Bluetooth** (AIDL `IWifi`/`IBluetoothHci`), then **radio/mobile data** (AIDL radio + QRTR/QMI; resolve `CONFIG_QRTR=n`), audio, camera, sensors, haptics and power.

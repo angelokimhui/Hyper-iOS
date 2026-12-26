@@ -233,6 +233,10 @@ cmd_config_get() {
   fi
 }
 
+cmd_init_image() {
+  exec sh "$SCRIPT_DIR/init-image.sh" "$@"
+}
+
 cmd_config_set() {
   validate_stage
   [ "$#" -gt 0 ] || refuse "config-set needs at least one KEY=VALUE"
@@ -337,6 +341,7 @@ usage: $0 <command>
   probe                  Run the read-only device probe (prints to stdout)
   stage                  Create only $STAGE/{bin,runtime,config,image,logs,reports}
   install-runtime PKG    Validate + install an iDroid iKernel package (.tar.gz or dir) into the stage
+  init-image [--reset]   Verify the IPSW in Downloads and build image/root with iDroid fwprep
   config-get             Print config/ikernel.conf (stage only; defaults if missing)
   config-set KEY=VALUE   Validate + write config/ikernel.conf inside the stage (allowlisted keys)
   switch                 Run preflight, then exec the staged iKernel launcher
@@ -365,6 +370,7 @@ _main() {
     probe) cmd_probe ;;
     stage) cmd_stage ;;
     install-runtime) cmd_install_runtime "$@" ;;
+    init-image) cmd_init_image "$@" ;;
     config-get) cmd_config_get ;;
     config-set) cmd_config_set "$@" ;;
     switch) cmd_switch ;;

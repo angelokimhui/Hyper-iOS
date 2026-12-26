@@ -181,6 +181,7 @@ m_name=$(manifest_get name)
 m_version=$(manifest_get version)
 m_arch=$(manifest_get arch)
 m_sha=$(manifest_get sha256)
+m_fwsha=$(manifest_get fwprep_sha256)
 m_license=$(manifest_get license)
 m_repo=$(manifest_get source_repo)
 m_ref=$(manifest_get source_ref)
@@ -201,9 +202,24 @@ fi
 actual=$(sha256_file "$TMP/bin/ikernel") || refuse "no sha256sum/shasum available to verify the runtime"
 [ "$actual" = "$m_sha" ] || refuse "bin/ikernel sha256 mismatch (manifest $m_sha, file $actual)"
 
+if [ -f "$TMP/bin/fwprep" ]; then
+  [ ! -L "$TMP/bin/fwprep" ] || refuse "bin/fwprep must not be a symlink"
+  if [ -n "$m_fwsha" ]; then
+    case "$m_fwsha" in
+      *[!0-9a-f]*|"") refuse "runtime manifest fwprep_sha256 must be 64 lowercase hex characters" ;;
+    esac
+    [ "${#m_fwsha}" -eq 64 ] || refuse "runtime manifest fwprep_sha256 must be 64 lowercase hex characters"
+    fw_actual=$(sha256_file "$TMP/bin/fwprep") || refuse "no sha256sum/shasum available to verify fwprep"
+    [ "$fw_actual" = "$m_fwsha" ] || refuse "bin/fwprep sha256 mismatch (manifest $m_fwsha, file $fw_actual)"
+  fi
+fi
+
 chmod 755 "$TMP/bin/ikernel"
 if [ -f "$TMP/bin/ikernel-gpuhost" ]; then
   chmod 755 "$TMP/bin/ikernel-gpuhost"
+fi
+if [ -f "$TMP/bin/fwprep" ]; then
+  chmod 755 "$TMP/bin/fwprep"
 fi
 
 # --- install into stage (old runtime restored on failure) -----------------
@@ -249,6 +265,11 @@ say "runtime=installed"
 say "runtime_name=$m_name"
 say "runtime_version=$m_version"
 say "runtime_arch=$m_arch"
+if [ -x "$STAGE/runtime/bin/fwprep" ]; then
+  say "fwprep=installed"
+else
+  say "fwprep=missing"
+fi
 say "runtime_source_repo=${m_repo:-unknown}"
 say "runtime_source_ref=${m_ref:-unknown}"
 say "runtime_source_commit=${m_commit:-unknown}"

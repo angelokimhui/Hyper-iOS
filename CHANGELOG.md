@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.6 — 2026-12-26
+
+### Added
+
+- **Initialize / Reset iOS installation:** new `scripts/init-image.sh` verifies the cached IPSW in Downloads (exact size + SHA-256), runs iDroid `fwprep install -local-ipsw` into `image/.root.new`, checks `.system-volume`, then atomically swaps it to `image/root` and writes `image/manifest.json` with IPSW/runtime provenance. `--reset` rebuilds while preserving the old root on failure; IPSW in Downloads and staged runtime are untouched. Stage-only writes (`hyperios-ctl.sh init-image`).
+- **Runtime package now includes `fwprep`:** `.github/workflows/ikernel.yml` builds iDroid `tools/fwprep` (Go + NDK 29, arm64 Android) next to `ikernel`; `runtime.manifest` pins `fwprep_sha256`; `install-runtime.sh` verifies/chmods `bin/fwprep`; app **Get latest iKernel** stages both.
+- **App iOS card:** new **Initialize iOS** and **Reset** buttons; init streams fwprep progress live into the Terminal tab, runs `check` afterwards and shows readiness. Version 0.2.6 (versionCode 8).
+- Tests extended to 110 checks (IPSW verify-only size/sha refusals, missing fwprep refusal, fake fwprep init + manifest + check image=pass, no-op second init, reset rebuilds, IPSW untouched).
+
 ## 0.2.5 — 2026-12-26
 
 ### Fixed

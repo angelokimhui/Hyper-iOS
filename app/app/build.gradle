@@ -4,7 +4,7 @@ plugins {
 
 def repoRoot = rootProject.projectDir.parentFile
 def generatedAssetsDir = layout.buildDirectory.dir('generated/hyperiosAssets')
-def buildVersionName = (findProperty('versionName') ?: '0.2.5').toString()
+def buildVersionName = (findProperty('versionName') ?: '0.2.6').toString()
 
 android {
     namespace 'com.angelokimhui.hyperios'
@@ -15,7 +15,7 @@ android {
         applicationId 'com.angelokimhui.hyperios'
         minSdk 29
         targetSdk 35
-        versionCode 7
+        versionCode 8
         versionName buildVersionName
     }
 
@@ -52,7 +52,7 @@ android {
 // Termux workflow can never drift apart.
 def syncScripts = tasks.register('syncScripts', Copy) {
     from(new File(repoRoot, 'scripts')) {
-        include 'hyperios-ctl.sh', 'probe-device.sh', 'install-runtime.sh', 'hyperios-launch'
+        include 'hyperios-ctl.sh', 'probe-device.sh', 'install-runtime.sh', 'init-image.sh', 'hyperios-launch'
         into 'scripts'
     }
     into generatedAssetsDir

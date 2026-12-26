@@ -18,7 +18,7 @@ import java.nio.charset.StandardCharsets;
  */
 final class ScriptStore {
     private static final String[] SCRIPTS = {
-            "hyperios-ctl.sh", "probe-device.sh", "install-runtime.sh", "hyperios-launch"
+            "hyperios-ctl.sh", "probe-device.sh", "install-runtime.sh", "init-image.sh", "hyperios-launch"
     };
 
     private ScriptStore() {}
@@ -67,11 +67,16 @@ final class ScriptStore {
     }
 
     static RootShell.Result runScript(Context context, String args, boolean preferRoot, long timeoutSeconds) {
+        return runScriptStreaming(context, args, preferRoot, timeoutSeconds, null);
+    }
+
+    static RootShell.Result runScriptStreaming(Context context, String args, boolean preferRoot,
+                                              long timeoutSeconds, RootShell.LineListener listener) {
         try {
             install(context);
             File script = new File(scriptsDir(context), "hyperios-ctl.sh");
             String command = "sh " + shellQuote(script.getAbsolutePath()) + " " + args;
-            RootShell.Result result = RootShell.run(command, preferRoot, timeoutSeconds);
+            RootShell.Result result = RootShell.run(command, preferRoot, timeoutSeconds, listener);
             if (args.startsWith("probe") && result.exitCode == 0 && !result.timedOut) {
                 saveReport(context, "probe-latest.txt", result.output);
             }

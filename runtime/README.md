@@ -12,10 +12,15 @@ hyper-ios-ikernel-<ref>.tar.gz
 ├── SOURCE.txt            # upstream repo, ref, exact commit, build + GPL notice
 ├── LICENSE.ikernel       # upstream iDroid GPL-3.0-or-later license text
 └── bin/
-    └── ikernel           # stripped arm64 Android binary built with NDK 29 (android-33)
+    ├── ikernel           # stripped arm64 Android binary built with NDK 29 (android-33)
+    └── fwprep            # iDroid firmware preparation tool (arm64 Android, Go + cgo)
 ```
 
-Optional entries accepted by the installer: `bin/ikernel-gpuhost`, `lib/**`, `share/**`, `LICENSE*`, `SOURCE*`.
+Optional entries accepted by the installer: `bin/ikernel-gpuhost`, `lib/**`, `share/**`, `LICENSE*`, `SOURCE*`. `runtime.manifest` also pins `fwprep_sha256`; the installer verifies and chmods `bin/fwprep` when present.
+
+## Initialize the iOS installation root
+
+`hyperios-ctl.sh init-image [--reset]` (script `scripts/init-image.sh`) verifies the IPSW cached in the shared Download folder (exact size 11,435,790,353 bytes + SHA-256), runs `runtime/bin/fwprep install -firmware <tmp> -root image/.root.new -ikernel runtime/bin/ikernel -device iPhone14,7 -local-ipsw < IPSW`, checks `.system-volume`, swaps the staged root into `image/root`, and writes `image/manifest.json` with IPSW + runtime provenance. The app's **Initialize iOS** / **Reset** buttons run the same command and stream fwprep progress into the Terminal tab.
 
 `install-runtime.sh` refuses absolute paths, `..`, symlinks/special files and unexpected entries **before** extraction. It verifies `runtime.manifest` (`runtime_format=1`, `name=ikernel`, `arch=arm64`, 64-hex `sha256`) against the actual `bin/ikernel` hash, then moves the runtime into the stage and installs `bin/hyperios-launch` plus a default `config/ikernel.conf`. Everything is written inside `/data/local/tmp/hyperios` only.
 
@@ -74,9 +79,8 @@ su -c 'sh scripts/hyperios-ctl.sh return'
 
 ## Still missing for a first visible boot
 
-1. **`image/root` preparation.** iDroid expects a prepared iOS root (System volume, fresh Data volume, IOKit registry, launchd jobs). Upstream uses `tools/fwprep` (Go) on an Apple IPSW fetched by the user on-device. The IPSW must be saved in the phone's normal shared **Download** folder (`/storage/emulated/0/Download/`) and reused for image preparation/reset after verifying size + SHA-256, so resets do not download it again; see [docs/image-preparation.md](../docs/image-preparation.md). Not integrated yet; no Apple files belong in git.
-2. **Hostlink relays and session foreground service.** iDroid's `ikernel` renders through hostlink panel sockets, not directly to DRM/KMS; audio, battery, Wi-Fi and Bluetooth use their own hostlink sockets. On the Xiaomi 15 the app needs relays for panel/touch (eventually DRM/KMS + evdev or a Surface/layer) and the other services, plus an Android foreground service so the app process is not frozen while iKernel runs. The app's **Switch to iOS** therefore stays a preflight gate for now.
-3. **First hardware validation.** No iKernel session has been run on the Xiaomi 15 yet; the workflow builds the upstream binary, and the launcher/config contract is covered by offline tests only.
+1. **Hostlink relays and session foreground service.** iDroid's `ikernel` renders through hostlink panel sockets, not directly to DRM/KMS; audio, battery, Wi-Fi and Bluetooth use their own hostlink sockets. On the Xiaomi 15 the app needs relays for panel/touch (eventually DRM/KMS + evdev or a Surface/layer) and the other services, plus an Android foreground service so the app process is not frozen while iKernel runs. The app's **Switch to iOS** therefore stays a preflight gate for now.
+2. **First hardware validation.** No iKernel session has been run on the Xiaomi 15 yet; the workflow builds the upstream binaries, image initialization is covered by offline fake-fwprep tests, and the real fwprep run still needs to be validated.
 
 ## Legal
 

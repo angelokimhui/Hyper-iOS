@@ -125,6 +125,8 @@ public class MainActivity extends Activity {
     private Button checkButton;
     private Button ipswButton;
     private Button ipswSecondary;
+    private Button initButton;
+    private Button resetButton;
     private Button runtimeButton;
     private Button stageButton;
     private Button importButton;
@@ -203,7 +205,7 @@ public class MainActivity extends Activity {
         if (!last.isEmpty()) {
             setTerminal("$ sh hyperios-ctl.sh probe\n\n" + last);
         } else {
-            setTerminal("Hyper iOS 0.2.5\n"
+            setTerminal("Hyper iOS 0.2.6\n"
                     + "Xiaomi 15 · dada · SM8750\n"
                     + "Locked bootloader / temporary root\n\n"
                     + "Nothing is running yet.\n"
@@ -771,7 +773,7 @@ public class MainActivity extends Activity {
     }
 
     private void buildIosPage(DeviceFacts f) {
-        addTabHeader(iosPage, "HYPER iOS  ·  DADA", "v0.2.5", COL_PRIMARY,
+        addTabHeader(iosPage, "HYPER iOS  ·  DADA", "v0.2.6", COL_PRIMARY,
                 "Hyper iOS", "OneOS-style handoff · iDroid iKernel");
 
         // Expressive hero: compact, tonal gradient, small artwork beside the title.
@@ -881,6 +883,33 @@ public class MainActivity extends Activity {
         ipswSecondary.setOnClickListener(v -> onIpswSecondary());
         ipswRow.addView(ipswSecondary);
         ipsw.addView(ipswRow);
+
+        cardDivider(ipsw);
+        TextView installLabel = textView("Installation", 12f, COL_ON_SURFACE_VARIANT, FONT);
+        installLabel.setLayoutParams(margins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 12, 0, 0));
+        ipsw.addView(installLabel);
+        TextView installHint = textView(
+                "Build image/root from the cached IPSW with iDroid fwprep. Run once before Switch; Reset rebuilds it.",
+                12f, COL_ON_SURFACE_VARIANT, FONT);
+        installHint.setLineSpacing(0, 1.1f);
+        installHint.setLayoutParams(margins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 2, 0, 0));
+        ipsw.addView(installHint);
+        LinearLayout initRow = new LinearLayout(this);
+        initRow.setOrientation(LinearLayout.HORIZONTAL);
+        initRow.setLayoutParams(margins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 10, 0, 0));
+        initButton = filledButton("Initialize iOS");
+        LinearLayout.LayoutParams initLp = new LinearLayout.LayoutParams(0, dp(44), 1.25f);
+        initLp.rightMargin = dp(5);
+        initButton.setLayoutParams(initLp);
+        initButton.setOnClickListener(v -> confirmInitImage(false));
+        initRow.addView(initButton);
+        resetButton = tonalButton("Reset");
+        LinearLayout.LayoutParams resetLp = new LinearLayout.LayoutParams(0, dp(44), 1f);
+        resetLp.leftMargin = dp(5);
+        resetButton.setLayoutParams(resetLp);
+        resetButton.setOnClickListener(v -> confirmInitImage(true));
+        initRow.addView(resetButton);
+        ipsw.addView(initRow);
         iosPage.addView(ipsw);
 
         // Runtime card: fetch the latest iKernel release from GitHub, or import a local file.
@@ -983,7 +1012,7 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         card.addView(terminalScroll);
 
-        setTerminal("Hyper iOS 0.2.5\n"
+        setTerminal("Hyper iOS 0.2.6\n"
                 + "Xiaomi 15 · dada · SM8750\n"
                 + "Locked bootloader / temporary root\n\n"
                 + "Nothing is running yet.\n"
@@ -1432,6 +1461,17 @@ public class MainActivity extends Activity {
             returnButton.setEnabled(!nowBusy);
             returnButton.setAlpha(nowBusy ? 0.45f : 1f);
         }
+        if (initButton != null) {
+            initButton.setEnabled(!nowBusy);
+            initButton.setAlpha(nowBusy ? 0.45f : 1f);
+            boolean initBusy = nowBusy && ("init-image".equals(action) || "reset-image".equals(action));
+            initButton.setText(initBusy && "reset-image".equals(action) ? "Resetting…"
+                    : (initBusy ? "Initializing…" : "Initialize iOS"));
+        }
+        if (resetButton != null) {
+            resetButton.setEnabled(!nowBusy);
+            resetButton.setAlpha(nowBusy ? 0.45f : 1f);
+        }
         if (saveConfigButton != null) {
             boolean enabled = !nowBusy && configLoaded && !configLoading;
             saveConfigButton.setEnabled(enabled);
@@ -1822,6 +1862,80 @@ public class MainActivity extends Activity {
                     refreshIpswState(false);
                 })
                 .show();
+    }
+
+    // ------------------------------------------------------------------ initialize / reset iOS image
+
+    private void confirmInitImage(boolean reset) {
+        if (actionBusy) {
+            return;
+        }
+        String title = reset ? "Reset iOS installation?" : "Initialize iOS installation?";
+        StringBuilder message = new StringBuilder();
+        message.append(reset ? "Rebuild " : "Build ")
+                .append("image/root from the IPSW cached in your normal Download folder.\n\n")
+                .append("Hyper iOS verifies the IPSW size + SHA-256, then runs iDroid fwprep into ")
+                .append("/data/local/tmp/hyperios/image/root and writes image/manifest.json.\n\n")
+                .append("It can take several minutes and uses about 23–30 GB of free space. ")
+                .append("The IPSW in Downloads and the staged runtime are reused and kept. ")
+                .append("Only the stage is written; no system, boot or block device is touched.");
+        if (reset) {
+            message.append("\n\nReset replaces the existing iOS image root and its data with a fresh one.");
+        }
+        new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setMessage(message.toString())
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton(reset ? "Reset" : "Initialize", (dialog, which) -> runInitImage(reset))
+                .show();
+    }
+
+    private void runInitImage(boolean reset) {
+        final String action = reset ? "reset-image" : "init-image";
+        final String args = reset ? "init-image --reset" : "init-image";
+        setActionBusy(true, action);
+        showTab(2, true);
+        final StringBuilder liveLog = new StringBuilder();
+        liveLog.append("$ sh hyperios-ctl.sh ").append(args).append("\n\n");
+        liveLog.append("Verifying cached IPSW (size + SHA-256), then running iDroid fwprep.\n");
+        liveLog.append("This can take several minutes; keep this screen open.\n\n");
+        setTerminal(liveLog.toString());
+        io.execute(() -> {
+            RootShell.Result result = ScriptStore.runScriptStreaming(this, args, true, 7200, line -> ui.post(() -> {
+                if (destroyed) {
+                    return;
+                }
+                if (liveLog.length() < 60000) {
+                    liveLog.append(line).append('\n');
+                }
+                setTerminal(liveLog.toString() + "\n…running…");
+            }));
+            RootShell.Result check = ScriptStore.runScript(this, "check", true, 25);
+            boolean ready = !check.timedOut && check.exitCode == 0
+                    && check.output.contains("verdict=ready");
+            ui.post(() -> {
+                setActionBusy(false, action);
+                if (destroyed) {
+                    return;
+                }
+                String combined = "$ sh hyperios-ctl.sh " + args + "\n"
+                        + "(exit " + result.exitCode + ", " + (result.usedRoot ? "root" : "no root") + ")\n\n"
+                        + result.output
+                        + "\n\n$ sh hyperios-ctl.sh check\n"
+                        + "(exit " + check.exitCode + ", " + (check.usedRoot ? "root" : "no root") + ")\n\n"
+                        + check.output;
+                setTerminal(combined);
+                setStageBadge(ready);
+                String tail = result.output;
+                if (tail.length() > 3000) {
+                    tail = "…\n" + tail.substring(tail.length() - 3000);
+                }
+                boolean ok = !result.timedOut && result.exitCode == 0;
+                showDialog(ok ? (reset ? "iOS installation reset" : "iOS installation ready")
+                                : "iOS initialization failed",
+                        tail + "\n\n--- readiness ---\n" + check.output);
+            });
+        });
     }
 
     // ------------------------------------------------------------------ runtime actions

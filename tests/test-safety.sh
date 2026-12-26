@@ -268,7 +268,91 @@ out=$(HYPERIOS_STAGE="$CFG_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$CTL" config
 check_eq "config-set needs key=value" "2" "$rc"
 check_eq "config-set refused writes did not corrupt file" "yes" "$(if grep -q '^phone_display=1200x2670@2$' "$CFG_STAGE/config/ikernel.conf"; then echo yes; else echo no; fi)"
 
-# 16. Policy lint passes on the tree.
+# 16. Image installation: IPSW verify-only, fake fwprep init, already-initialized, reset, refusals.
+CACHE_TMP="$TMP/ipsw-cache-src"
+FAKE_IPSW="$TMP/fake-iphone.ipsw"
+printf 'PK\003\004fake-ipsw-content-for-hyper-ios-tests\n' > "$FAKE_IPSW"
+FAKE_SIZE=$(wc -c < "$FAKE_IPSW" | tr -d ' ')
+FAKE_SHA=$(sha256_file "$FAKE_IPSW")
+FAKE_FWPREP="$TMP/fake-fwprep"
+cat > "$FAKE_FWPREP" <<'EOF'
+#!/bin/sh
+# Stand-in for iDroid fwprep: records args and creates the two volume markers.
+root=""
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "-root" ]; then root=$a; fi
+  prev=$a
+done
+[ -n "$root" ] || exit 9
+mkdir -p "$root/private/var"
+: > "$root/.system-volume"
+: > "$root/private/var/.data-volume"
+exit 0
+EOF
+chmod +x "$FAKE_FWPREP"
+IMG_STAGE="$TMP/stage-image"
+mkdir -p "$IMG_STAGE/runtime/bin" "$IMG_STAGE/bin"
+printf '#!/bin/sh\nexit 0\n' > "$IMG_STAGE/runtime/bin/ikernel"
+chmod +x "$IMG_STAGE/runtime/bin/ikernel"
+cp "$ROOT/scripts/hyperios-launch" "$IMG_STAGE/bin/hyperios-launch"
+chmod +x "$IMG_STAGE/bin/hyperios-launch"
+printf 'runtime_format=1\nname=ikernel\nversion=test-img\narch=arm64\nsha256=0000000000000000000000000000000000000000000000000000000000000000\n' > "$IMG_STAGE/runtime/runtime.manifest"
+out=$(HYPERIOS_ALLOW_NONROOT=1 HYPERIOS_STAGE="$IMG_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 \
+  HYPERIOS_IPSW_EXPECTED_SIZE="$FAKE_SIZE" HYPERIOS_IPSW_EXPECTED_SHA256="$FAKE_SHA" \
+  sh "$ROOT/scripts/hyperios-ctl.sh" init-image --ipsw "$FAKE_IPSW" --verify-only 2>&1); rc=$?
+check_eq "init-image verify-only succeeds" "0" "$rc"
+check_contains "init-image verify reports verified" "ipsw_verified=yes" "$out"
+check_contains "init-image verify reports sha" "ipsw_sha256=$FAKE_SHA" "$out"
+check_eq "verify-only writes no image root" "absent" "$(if [ -e "$IMG_STAGE/image/root" ]; then echo present; else echo absent; fi)"
+
+# Wrong size / wrong hash are refused.
+out=$(HYPERIOS_ALLOW_NONROOT=1 HYPERIOS_STAGE="$IMG_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 \
+  HYPERIOS_IPSW_EXPECTED_SIZE=1 HYPERIOS_IPSW_EXPECTED_SHA256="$FAKE_SHA" \
+  sh "$ROOT/scripts/hyperios-ctl.sh" init-image --ipsw "$FAKE_IPSW" --verify-only 2>&1); rc=$?
+check_eq "init-image refuses wrong size" "2" "$rc"
+check_contains "init-image names size mismatch" "size mismatch" "$out"
+out=$(HYPERIOS_ALLOW_NONROOT=1 HYPERIOS_STAGE="$IMG_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 \
+  HYPERIOS_IPSW_EXPECTED_SIZE="$FAKE_SIZE" HYPERIOS_IPSW_EXPECTED_SHA256=0000000000000000000000000000000000000000000000000000000000000000 \
+  sh "$ROOT/scripts/hyperios-ctl.sh" init-image --ipsw "$FAKE_IPSW" --verify-only 2>&1); rc=$?
+check_eq "init-image refuses wrong sha" "2" "$rc"
+check_contains "init-image names sha mismatch" "sha256 mismatch" "$out"
+
+# Missing fwprep is refused.
+out=$(HYPERIOS_ALLOW_NONROOT=1 HYPERIOS_STAGE="$IMG_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 \
+  HYPERIOS_IPSW_EXPECTED_SIZE="$FAKE_SIZE" HYPERIOS_IPSW_EXPECTED_SHA256="$FAKE_SHA" \
+  sh "$ROOT/scripts/hyperios-ctl.sh" init-image --ipsw "$FAKE_IPSW" 2>&1); rc=$?
+check_eq "init-image refuses missing fwprep" "2" "$rc"
+check_contains "init-image names fwprep" "fwprep missing" "$out"
+
+# Full init with fake fwprep creates image/root + manifest.
+out=$(HYPERIOS_ALLOW_NONROOT=1 HYPERIOS_STAGE="$IMG_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 \
+  HYPERIOS_IPSW_EXPECTED_SIZE="$FAKE_SIZE" HYPERIOS_IPSW_EXPECTED_SHA256="$FAKE_SHA" \
+  sh "$ROOT/scripts/hyperios-ctl.sh" init-image --ipsw "$FAKE_IPSW" --fwprep "$FAKE_FWPREP" 2>&1); rc=$?
+check_eq "init-image with fake fwprep succeeds" "0" "$rc"
+check_contains "init-image reports initialized" "image=initialized" "$out"
+check_eq "init-image created volume marker" "yes" "$(if [ -f "$IMG_STAGE/image/root/.system-volume" ]; then echo yes; else echo no; fi)"
+check_contains "init-image manifest has build" '"build": "24B156"' "$(cat "$IMG_STAGE/image/manifest.json" 2>/dev/null)"
+check_contains "init-image manifest has sha" "$FAKE_SHA" "$(cat "$IMG_STAGE/image/manifest.json" 2>/dev/null)"
+out=$(HYPERIOS_GETPROP="$TMP/getprop" HYPERIOS_STAGE="$IMG_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$CTL" check 2>&1); rc=$?
+check_contains "check image passes after init" "check image=pass" "$out"
+check_contains "check runtime passes for image test stage" "check runtime=pass" "$out"
+
+# Second init without --reset is a no-op; --reset rebuilds.
+out=$(HYPERIOS_ALLOW_NONROOT=1 HYPERIOS_STAGE="$IMG_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 \
+  HYPERIOS_IPSW_EXPECTED_SIZE="$FAKE_SIZE" HYPERIOS_IPSW_EXPECTED_SHA256="$FAKE_SHA" \
+  sh "$ROOT/scripts/hyperios-ctl.sh" init-image --ipsw "$FAKE_IPSW" --fwprep "$FAKE_FWPREP" 2>&1); rc=$?
+check_eq "second init without reset is a no-op" "0" "$rc"
+check_contains "second init reports already-initialized" "image=already-initialized" "$out"
+printf 'sentinel\n' > "$IMG_STAGE/image/root/sentinel"
+out=$(HYPERIOS_ALLOW_NONROOT=1 HYPERIOS_STAGE="$IMG_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 \
+  HYPERIOS_IPSW_EXPECTED_SIZE="$FAKE_SIZE" HYPERIOS_IPSW_EXPECTED_SHA256="$FAKE_SHA" \
+  sh "$ROOT/scripts/hyperios-ctl.sh" init-image --ipsw "$FAKE_IPSW" --fwprep "$FAKE_FWPREP" --reset 2>&1); rc=$?
+check_eq "init-image --reset succeeds" "0" "$rc"
+check_eq "init-image --reset rebuilt root" "absent" "$(if [ -e "$IMG_STAGE/image/root/sentinel" ]; then echo present; else echo absent; fi)"
+check_eq "IPSW in downloads/cache untouched after reset" "yes" "$(if [ -f "$FAKE_IPSW" ]; then echo yes; else echo no; fi)"
+
+# 17. Policy lint passes on the tree.
 out=$(sh "$ROOT/scripts/check-policy.sh" 2>&1); rc=$?
 check_eq "policy lint passes" "0" "$rc"
 
