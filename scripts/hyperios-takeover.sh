@@ -9,10 +9,11 @@
 # On Return (app request, root console request, or Volume Up + Volume Down held ~1.5 s) it
 # stops iKernel and restarts composer -> SurfaceFlinger -> zygote so HyperOS comes back.
 #
-# This only stops/starts userspace services and writes inside the stage; it never flashes,
-# remounts or writes a system/boot/vendor/product/odm partition. A reboot always restores
-# HyperOS. A restore that does not bring system_server/activity back within 90 s triggers a
-# reboot fallback as a last resort.
+# This only stops/starts userspace services, writes inside the stage, and temporarily raises
+# the GPU/CPU devfreq/cpufreq minimum-frequency floors while the guest session runs (original
+# values restored before HyperOS starts); it never flashes, remounts or writes a system/boot/
+# vendor/product/odm partition. A reboot always restores HyperOS. A restore that does not bring
+# system_server/activity back within 90 s triggers a reboot fallback as a last resort.
 #
 # Usage:
 #   hyperios-takeover.sh start     Start a detached takeover session (returns immediately)
@@ -156,9 +157,58 @@ stop_ikernel() {
     "$STAGE/logs/battery.sock" "$STAGE/logs/gpu.sock" 2>/dev/null || true
 }
 
+# Optional runtime-only performance floors while the guest session owns the display. All
+# controls are sysfs frequency floors; original values are saved under $STAGE/logs and
+# restored before HyperOS starts. Thermal limiting/maximums stay untouched.
+BOOST_STATE="$STAGE/logs/boost.state"
+GPU_DEVFREQ="/sys/class/devfreq/3d00000.qcom,kgsl-3d0"
+CPU_POLICY0="/sys/devices/system/cpu/cpufreq/policy0"
+CPU_POLICY6="/sys/devices/system/cpu/cpufreq/policy6"
+
+boost_save_node() {
+  _bn=$1
+  [ -w "$_bn" ] || return 0
+  grep -Fq "$_bn=" "$BOOST_STATE" 2>/dev/null && return 0
+  printf '%s=%s\n' "$_bn" "$(cat "$_bn" 2>/dev/null || true)" >> "$BOOST_STATE"
+}
+
+boost_write() {
+  _bw_node=$1
+  _bw_val=$2
+  _bw_label=$3
+  if [ -w "$_bw_node" ] && printf '%s\n' "$_bw_val" > "$_bw_node" 2>/dev/null; then
+    log "boost: $_bw_label=$_bw_val"
+  else
+    log "boost: $_bw_label write failed ($_bw_node)"
+  fi
+}
+
+boost_apply() {
+  [ -f "$BOOST_STATE" ] && boost_restore
+  : > "$BOOST_STATE" 2>/dev/null || { log "boost: cannot create $BOOST_STATE"; return 0; }
+  boost_save_node "$GPU_DEVFREQ/min_freq"
+  boost_save_node "$CPU_POLICY0/scaling_min_freq"
+  boost_save_node "$CPU_POLICY6/scaling_min_freq"
+  boost_write "$GPU_DEVFREQ/min_freq" 900000000 "gpu_min_freq"
+  boost_write "$CPU_POLICY0/scaling_min_freq" 2400000 "cpu0_min_freq"
+  boost_write "$CPU_POLICY6/scaling_min_freq" 3072000 "cpu6_min_freq"
+}
+
+boost_restore() {
+  [ -f "$BOOST_STATE" ] || return 0
+  while IFS='=' read -r _br_node _br_val; do
+    [ -n "$_br_node" ] && [ -n "$_br_val" ] || continue
+    [ -w "$_br_node" ] || continue
+    printf '%s\n' "$_br_val" > "$_br_node" 2>/dev/null || true
+  done < "$BOOST_STATE"
+  rm -f "$BOOST_STATE" 2>/dev/null || true
+  log "boost: restored original frequency floors"
+}
+
 # Start composer -> SurfaceFlinger -> zygote and wait for ActivityManager. Used by both the
 # live supervisor and dead-supervisor recovery.
 start_hyperos_ui() {
+  boost_restore
   log "starting HyperOS display/framework services"
   setprop ctl.start vendor.qti.hardware.display.composer 2>/dev/null || true
   _i=0
@@ -390,6 +440,7 @@ cmd_start() {
 
 restore_hyperos() {
   log "restoring HyperOS..."
+  boost_restore
   rm -f "$RETURN_FILE" 2>/dev/null || true
   if [ -n "${BATTERY_PID:-}" ]; then
     kill -TERM "$BATTERY_PID" 2>/dev/null || true
@@ -470,6 +521,7 @@ cmd_run() {
   }
   trap on_exit 0
   trap on_signal INT TERM HUP
+  boost_apply
 
   # Battery bridge first so the first IDBT report reaches iKernel before launchd's first
   # MobileGestalt battery check (iKernel waits up to 2 s for the first reading).
