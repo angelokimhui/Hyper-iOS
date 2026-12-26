@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
-# shellcheck disable=SC2046,SC2086
+# shellcheck disable=SC2012,SC2046,SC2086
 # Hyper iOS control script: read-only preflight, probe, stage directories and a
 # guarded switch hook. It never flashes, remounts or writes a system partition.
 #

@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
-# shellcheck disable=SC2013,SC2046,SC2086
+# shellcheck disable=SC2012,SC2013,SC2046,SC2086
 # Hyper iOS temporary HyperOS takeover supervisor for Xiaomi 15 (dada).
 #
 # Stops HyperOS's framework (zygote/system_server/SystemUI), SurfaceFlinger and the display
