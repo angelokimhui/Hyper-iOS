@@ -340,7 +340,7 @@ public class MainActivity extends Activity {
         overline.setLetterSpacing(0.14f);
         overline.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         top.addView(overline);
-        top.addView(chip("v0.2.0", COL_BLUE));
+        top.addView(chip("v0.2.1", COL_BLUE));
         page.addView(top);
 
         TextView title = textView("Hyper iOS", 34f, COL_TEXT, FONT_MEDIUM);
@@ -520,7 +520,7 @@ public class MainActivity extends Activity {
         terminalScroll.addView(terminal, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         card.addView(terminalScroll);
 
-        setTerminal("Hyper iOS 0.2.0\n"
+        setTerminal("Hyper iOS 0.2.1\n"
                 + "Xiaomi 15 · dada · SM8750\n"
                 + "Locked bootloader / temporary root\n\n"
                 + "Nothing is running yet.\n"

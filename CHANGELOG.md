@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.1 — 2026-12-26
+
+### Changed
+
+- **App icon:** now a Xiaomi-style orange squircle with a white Apple silhouette instead of the "mi" mark; splash icon background matches the orange field. App version 0.2.1 (versionCode 3).
+
 ## 0.2.0 — 2026-12-26
 
 iKernel runtime staging and app actions.

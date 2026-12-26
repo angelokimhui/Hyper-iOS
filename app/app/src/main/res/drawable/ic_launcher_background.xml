@@ -1,10 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <shape xmlns:android="http://schemas.android.com/apk/res/android"
     android:shape="rectangle">
+    <!-- Xiaomi-style orange field; the adaptive mask shapes it. -->
     <gradient
         android:angle="315"
-        android:centerColor="#1B2038"
-        android:endColor="#0A84FF"
-        android:startColor="#FF8A4C"
+        android:centerColor="#FF6900"
+        android:endColor="#F04A00"
+        android:startColor="#FF9B2F"
         android:type="linear" />
 </shape>
