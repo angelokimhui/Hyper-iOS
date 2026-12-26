@@ -213,6 +213,7 @@ touch_rotate=0
 home_cores=1
 root=image/root
 guest_program=/sbin/launchd
+battery_socket=$STAGE/logs/battery.sock
 takeover=1
 EOF
 }

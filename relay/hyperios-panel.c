@@ -25,6 +25,7 @@
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -33,6 +34,7 @@
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -2146,6 +2148,184 @@ static int tcp_connect(int port, int timeout_ms) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Battery bridge: Android power_supply sysfs -> iKernel battery link (IDBT)
+// ---------------------------------------------------------------------------
+static int sysfs_read_int(const char* path, int* out) {
+  int fd = open(path, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return 0;
+  char buf[64];
+  ssize_t n = read(fd, buf, sizeof buf - 1);
+  close(fd);
+  if (n <= 0) return 0;
+  buf[n] = 0;
+  char* end = NULL;
+  long v = strtol(buf, &end, 10);
+  if (end == buf) return 0;
+  *out = (int)v;
+  return 1;
+}
+
+static int sysfs_read_str(const char* path, char* out, int outsz) {
+  int fd = open(path, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return 0;
+  ssize_t n = read(fd, out, (size_t)outsz - 1);
+  close(fd);
+  if (n <= 0) return 0;
+  out[n] = 0;
+  while (n > 0 && (out[n - 1] == '\n' || out[n - 1] == '\r' || out[n - 1] == ' ')) out[--n] = 0;
+  return 1;
+}
+
+// Fill one 40-byte IDBT record (kernel/hostlink.h): u32 magic, then nine little-endian i32:
+// percent, BatteryManager status, plugged bits, present, temp (0.1 C), mV, mA (into battery),
+// charge mAh, cycles. Returns 1 when a usable capacity reading was found.
+static int battery_read_report(uint8_t out[40]) {
+  const char* b = "/sys/class/power_supply/battery";
+  char path[160], st[32];
+  int percent = -1, present = 1;
+  snprintf(path, sizeof path, "%s/capacity", b);
+  if (!sysfs_read_int(path, &percent) || percent < 0) return 0;
+  if (percent > 100) percent = 100;
+  int status = 1;  // BATTERY_STATUS_UNKNOWN
+  snprintf(path, sizeof path, "%s/status", b);
+  if (sysfs_read_str(path, st, sizeof st)) {
+    if (!strcmp(st, "Charging")) status = 2;
+    else if (!strcmp(st, "Discharging")) status = 3;
+    else if (!strcmp(st, "Not charging")) status = 4;
+    else if (!strcmp(st, "Full")) status = 5;
+  }
+  int plugged = 0, on = 0;
+  snprintf(path, sizeof path, "/sys/class/power_supply/usb/online");
+  if (sysfs_read_int(path, &on) && on) plugged |= 2;  // BATTERY_PLUGGED_USB
+  snprintf(path, sizeof path, "/sys/class/power_supply/wireless/online");
+  if (sysfs_read_int(path, &on) && on) plugged |= 4;  // BATTERY_PLUGGED_WIRELESS
+  snprintf(path, sizeof path, "/sys/class/power_supply/ac/online");
+  if (sysfs_read_int(path, &on) && on) plugged |= 1;  // BATTERY_PLUGGED_AC
+  if (status == 2 && plugged == 0) plugged = 2;
+  snprintf(path, sizeof path, "%s/present", b);
+  (void)sysfs_read_int(path, &present);
+  int temperature = 0, v = 0, cur = 0, charge = -1, cycles = -1;
+  snprintf(path, sizeof path, "%s/temp", b);
+  (void)sysfs_read_int(path, &temperature);
+  snprintf(path, sizeof path, "%s/voltage_now", b);
+  if (sysfs_read_int(path, &v)) {
+    if (v > 100000) v /= 1000;  // uV -> mV
+  } else v = 0;
+  int current = 0;
+  snprintf(path, sizeof path, "%s/current_now", b);
+  if (sysfs_read_int(path, &cur)) {
+    current = cur < 0 ? -cur : cur;
+    current /= 1000;  // uA -> mA
+    if (status != 2) current = -current;  // into the battery positive while charging
+  }
+  snprintf(path, sizeof path, "%s/charge_counter", b);
+  if (!sysfs_read_int(path, &charge) || charge <= 0) {
+    snprintf(path, sizeof path, "%s/charge_now", b);
+    if (!sysfs_read_int(path, &charge)) charge = -1;
+  }
+  if (charge > 0) charge /= 1000;  // uAh -> mAh
+  else charge = -1;
+  snprintf(path, sizeof path, "%s/cycle_count", b);
+  if (!sysfs_read_int(path, &cycles) || cycles < 0) cycles = -1;
+
+  wr32(out, 0x54424449u);  // 'IDBT'
+  wr32(out + 4, (uint32_t)percent);
+  wr32(out + 8, (uint32_t)status);
+  wr32(out + 12, (uint32_t)plugged);
+  wr32(out + 16, (uint32_t)present);
+  wr32(out + 20, (uint32_t)temperature);
+  wr32(out + 24, (uint32_t)v);
+  wr32(out + 28, (uint32_t)(int32_t)current);
+  wr32(out + 32, (uint32_t)(int32_t)charge);
+  wr32(out + 36, (uint32_t)(int32_t)cycles);
+  return 1;
+}
+
+static int battery_bridge_main(const char* path) {
+  if (!path || !path[0]) {
+    fprintf(stderr, "battery: empty socket path\n");
+    return 2;
+  }
+  struct sockaddr_un sa;
+  memset(&sa, 0, sizeof sa);
+  sa.sun_family = AF_UNIX;
+  socklen_t salen;
+  size_t plen = strlen(path);
+  if (path[0] == '@') {
+    if (plen > sizeof sa.sun_path - 1) { fprintf(stderr, "battery: socket name too long\n"); return 2; }
+    sa.sun_path[0] = 0;
+    memcpy(sa.sun_path + 1, path + 1, plen - 1);
+    salen = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + 1 + plen - 1);
+  } else {
+    if (plen >= sizeof sa.sun_path) { fprintf(stderr, "battery: socket path too long\n"); return 2; }
+    memcpy(sa.sun_path, path, plen + 1);
+    salen = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + plen + 1);
+  }
+  signal(SIGPIPE, SIG_IGN);
+  signal(SIGTERM, on_signal);
+  signal(SIGINT, on_signal);
+  int sock = -1;
+  uint8_t last[40];
+  int have_last = 0;
+  int last_status = -1;
+  fprintf(stderr, "battery: bridge starting for %s\n", path);
+  while (!g_stop) {
+    if (sock < 0) {
+      int s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+      if (s >= 0) {
+        if (connect(s, (struct sockaddr*)&sa, salen) == 0) {
+          sock = s;
+          have_last = 0;
+          fprintf(stderr, "battery: connected to %s\n", path);
+        } else {
+          close(s);
+        }
+      }
+      if (sock < 0) {
+        struct pollfd none = { .fd = -1, .events = 0, .revents = 0 };
+        poll(&none, 0, 100);
+        continue;
+      }
+    }
+    uint8_t rep[40];
+    if (!battery_read_report(rep)) {
+      struct pollfd none = { .fd = -1, .events = 0, .revents = 0 };
+      poll(&none, 0, 1000);
+      continue;
+    }
+    if (!have_last || memcmp(rep, last, 40) != 0) {
+      if (!write_all(sock, rep, sizeof rep)) {
+        close(sock);
+        sock = -1;
+        continue;
+      }
+      memcpy(last, rep, sizeof last);
+      have_last = 1;
+      int status = (int)(int32_t)rd32(rep + 8);
+      if (last_status != status || have_last) {
+        fprintf(stderr, "battery: %u%% status=%u plugged=%u temp=%d.%dC %dmV %dmA %dmAh cycles=%d\n",
+                rd32(rep + 4), rd32(rep + 8), rd32(rep + 12), (int32_t)rd32(rep + 20) / 10,
+                abs((int32_t)rd32(rep + 20) % 10),
+                (int32_t)rd32(rep + 24), (int32_t)rd32(rep + 28), (int32_t)rd32(rep + 32),
+                (int32_t)rd32(rep + 36));
+        last_status = status;
+      }
+    }
+    struct pollfd p = { .fd = sock, .events = POLLIN };
+    int pr = poll(&p, 1, 1000);
+    if (pr > 0 && (p.revents & (POLLHUP | POLLERR | POLLNVAL | POLLIN))) {
+      // Battery server only reads; any readable/closed state means it went away.
+      close(sock);
+      sock = -1;
+      fprintf(stderr, "battery: disconnected; will retry\n");
+    }
+  }
+  if (sock >= 0) close(sock);
+  fprintf(stderr, "battery: bridge stopped\n");
+  return 0;
+}
+
 static int run_relay(const char* stage, int port, int connect_timeout_ms) {
   Kms kms;
   if (!kms_open(&kms)) {
@@ -2283,6 +2463,7 @@ int main(int argc, char** argv) {
   const char* save_hfc_path = NULL;
   const char* calib_path = NULL;
   const char* hfc_path = NULL;
+  const char* battery_socket = NULL;
   int port = 27042;
   int check = 0;
   int connect_timeout_ms = 180000;
@@ -2295,10 +2476,14 @@ int main(int argc, char** argv) {
     else if (!strcmp(argv[i], "--save-hfc") && i + 1 < argc) save_hfc_path = argv[++i];
     else if (!strcmp(argv[i], "--calib") && i + 1 < argc) calib_path = argv[++i];
     else if (!strcmp(argv[i], "--hfc") && i + 1 < argc) hfc_path = argv[++i];
+    else if (!strcmp(argv[i], "--battery-bridge") && i + 1 < argc) battery_socket = argv[++i];
     else {
-      fprintf(stderr, "usage: %s [--stage DIR] [--port N] [--connect-timeout SEC] [--calib FILE] [--hfc FILE] [--check] [--save-calib FILE] [--save-hfc FILE]\n", argv[0]);
+      fprintf(stderr, "usage: %s [--stage DIR] [--port N] [--connect-timeout SEC] [--calib FILE] [--hfc FILE] [--check] [--save-calib FILE] [--save-hfc FILE] [--battery-bridge UNIX_SOCKET]\n", argv[0]);
       return 2;
     }
+  }
+  if (battery_socket) {
+    return battery_bridge_main(battery_socket);
   }
   if (save_calib_path || save_hfc_path) {
     int rc = 0;

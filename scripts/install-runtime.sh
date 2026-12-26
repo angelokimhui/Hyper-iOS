@@ -278,6 +278,7 @@ guest_program=/sbin/launchd
 # directly via the root panel relay (KMS + evdev + demura HFC); 0 keeps the legacy
 # hosted in-app view with HyperOS still running.
 takeover=1
+battery_socket=$STAGE/logs/battery.sock
 # Optional hostlink bridges (uncomment when a relay is staged):
 # panel_port=27042
 # panel_socket=$STAGE/logs/panel.sock

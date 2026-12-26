@@ -152,7 +152,8 @@ stop_ikernel() {
     wait "$IK_LAUNCH_PID" 2>/dev/null || true
     IK_LAUNCH_PID=""
   fi
-  rm -f "$STAGE/logs/session.pid" "$STAGE/logs/calib.bin" "$STAGE/logs/hfc.bin" 2>/dev/null || true
+  rm -f "$STAGE/logs/session.pid" "$STAGE/logs/calib.bin" "$STAGE/logs/hfc.bin" \
+    "$STAGE/logs/battery.sock" 2>/dev/null || true
 }
 
 # Start composer -> SurfaceFlinger -> zygote and wait for ActivityManager. Used by both the
@@ -270,6 +271,13 @@ cmd_start() {
 restore_hyperos() {
   log "restoring HyperOS..."
   rm -f "$RETURN_FILE" 2>/dev/null || true
+  if [ -n "${BATTERY_PID:-}" ]; then
+    kill -TERM "$BATTERY_PID" 2>/dev/null || true
+    sleep 0.2
+    kill -KILL "$BATTERY_PID" 2>/dev/null || true
+    wait "$BATTERY_PID" 2>/dev/null || true
+    BATTERY_PID=""
+  fi
   if [ -n "${RELAY_PID:-}" ]; then
     kill -TERM "$RELAY_PID" 2>/dev/null || true
     sleep 0.3
@@ -305,6 +313,7 @@ cmd_run() {
   [ -L "$STAGE/logs" ] && { log "stage logs directory must not be a symlink"; return 1; }
   RELAY_PID=""
   IK_LAUNCH_PID=""
+  BATTERY_PID=""
   UI_STOPPED=0
   RESTORING=0
   log "takeover supervisor $VERSION starting (pid $$, stage $STAGE)"
@@ -328,6 +337,18 @@ cmd_run() {
   }
   trap on_exit 0
   trap on_signal INT TERM HUP
+
+  # Battery bridge first so the first IDBT report reaches iKernel before launchd's first
+  # MobileGestalt battery check (iKernel waits up to 2 s for the first reading).
+  _bsock=$(config_get battery_socket "$STAGE/logs/battery.sock")
+  if [ -n "$_bsock" ]; then
+    case "$_bsock" in
+      "$STAGE"/*) rm -f "$_bsock" 2>/dev/null || true ;;
+    esac
+    "$STAGE/bin/hyperios-panel" --battery-bridge "$_bsock" >> "$STAGE/logs/battery.log" 2>&1 &
+    BATTERY_PID=$!
+    log "battery bridge started (socket $_bsock pid $BATTERY_PID)"
+  fi
 
   # Start iKernel first; it boots inside this detached root-cgroup session and survives zygote stop.
   log "starting iKernel runtime"
