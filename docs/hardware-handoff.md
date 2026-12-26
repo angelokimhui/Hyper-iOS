@@ -65,3 +65,39 @@ For each subsystem, record on real hardware:
 3. Failure behavior when host service is busy or permission is denied.
 4. Return-to-HyperOS result (display redraw, touch, Wi-Fi/BT/radio restored, no stuck haptics/audio).
 5. Log excerpts with serial numbers, IMEI, MAC addresses and account data removed.
+
+## 5. Display, GPU acceleration and "override Android" (iDroid iKernel plan)
+
+### What "override Android" means on a locked bootloader
+
+A locked-bootloader Xiaomi 15 with temporary KernelSU root cannot replace HyperOS's SystemUI, launcher or boot image without writing system/boot partitions, which Hyper iOS will never do. The achievable equivalent is a **full-screen host surface**: our app/foreground service runs on top of HyperOS in immersive mode, iKernel's guest renders the whole screen there, and Return stops the session and reveals HyperOS untouched. OneiOS's direct DRM/KMS takeover and "real" launcher replacement would need an unlocked bootloader/kernel work, not this path.
+
+### Layer 1 — software display + touch (first visible UI)
+
+iDroid's iKernel does **not** write to DRM/KMS itself. It serves a hostlink panel socket (default `127.0.0.1:27042`, or `--panel-socket PATH`):
+
+- On start iKernel sends `IDPW` (power/refresh), and frames as `IDFB` messages: `width`, `height`, then `width * height` RGBA pixels (see iDroid `kernel/hostlink.h` and `app/.../PanelLink.java`). With no GPU host it is the CoreAnimation software framebuffer path.
+- The host client sends `IDTC` touch events, `IDKY` key events (volume/power/home), optional `IDCR` wheel and sensor messages back on the same connection.
+- **Hyper iOS next step:** add a foreground `PanelLink` client + full-screen `SurfaceView` in the app (connect loopback 27042 or a stage socket), present each `IDFB` frame scaled from guest `1170x2532@3` to the physical `1200x2670` panel, map `MotionEvent` to guest `IDTC` coordinates, send volume/power key usage to `IDKY`, and keep a persistent notification so Android does not freeze the session. Start/stop via `Switch to iOS` / `Return to HyperOS`.
+- This needs no GPU libraries and should show SpringBoard/Lock Screen on the Xiaomi 15 first; expect moderate FPS (CPU/software composition).
+
+### Layer 2 — GPU acceleration: Metal → Vulkan on Adreno 830
+
+The GPU stack is the same family OneiOS uses on SM8750 and HakiOS uses on `dada` bare metal, adapted to the Android host:
+
+```
+iOS app → Metal → metal2vulkan (+ reims-vgpu protocol) → Vulkan → Mesa Turnip (freedreno)
+        → /dev/kgsl-3d0 (KGSL) + /dev/udmabuf (64 MiB / 1024) + /dev/dma_heap/system
+```
+
+- iDroid ships this as a separate **GPU host** (`gpu-host`, `libvulkan_freedreno.so`, Turnip/Mesa, `metal2vulkan`/`reims-vgpu` libraries). iKernel is launched with `--gpu <unix socket>`; the GPU host answers Metal/IOGPU requests and submits rendered buffers back to iKernel, which still delivers final frames through the panel link above.
+- The current Hyper iOS runtime package (`ikernel` + `fwprep`, v0.12.0) is **CPU/2D only**: it does not include `gpu-host`, Turnip, `metal2vulkan` or `reims-vgpu`. Our launcher only passes `--gpu` when `config/ikernel.conf` sets `gpu=<socket>` and `runtime/bin/ikernel-gpuhost` exists.
+- **Build step:** extend the manual `ikernel-runtime` workflow to run iDroid's `scripts/gpu-sources.sh` + `scripts/build-gpu.sh` (Linux runner with NDK 29, Rust nightly pinned by iDroid, Mesa/Turnip cross-build) and package `bin/ikernel-gpuhost`, `lib/ikernel-gpu/**` (or the exact files iDroid's `runtime.manifest`/`install-runtime` allowlist expects) plus licenses. That is a larger, separate CI job.
+- **Xiaomi 15 readiness:** `/dev/kgsl-3d0` (`Adreno830v2`, 160–1100 MHz), `/dev/udmabuf` (64 MiB, 1024 runs) and `/dev/dma_heap/system` are all present; `udmabuf` is the key requirement OneiOS's SM8750 path needed. Keep `gpu=auto`/2D fallback in config until the GPU host is staged and `--gpu` socket connects successfully.
+- **Known risks from OneiOS SM8750 notes:** KGSL allocation flags/VA limits, Turnip shader translation, Adreno thermal pwrlevel resets, sync/fence handling, and keeping enough RAM for HyperOS to return.
+- If the iDroid GPU host proves too limited, the fallback is to port OneiOS's `ikernel-gpuhost` + `metal2vulkan-rt` + Turnip package for the same SM8750/Adreno 830 target (OneiOS's S25 profile is the closest reference), while keeping OneOS-style stage/launcher contract.
+
+### Layer 3 — zero-copy present and Android takeover polish
+
+- After correctness, move from RGBA copies to `AHardwareBuffer`/`SurfaceControl` (or a SurfaceView `HardwareBuffer` path) to reduce present overhead at 120 Hz; input and frame pacing use Choreographer/vsync; keep panel power messages mapped to brightness.
+- Full-screen session should be a foreground service (with notification) so HyperOS cannot freeze the app; optionally hide status/navigation bars while keeping the Return chord and a visible way back. Never flash or modify system partitions.
