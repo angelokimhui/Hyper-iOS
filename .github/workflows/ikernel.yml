@@ -11,9 +11,9 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: 'iDroid tag or branch to build (default: beta)'
+        description: 'Hyper iOS iDroid fork branch/tag to build (default: main)'
         required: true
-        default: 'beta'
+        default: 'main'
         type: string
       publish:
         description: 'Publish or update the runtime-ikernel-<ref> GitHub prerelease'
@@ -70,18 +70,18 @@ jobs:
             ''|*[!A-Za-z0-9._/-]*) echo "invalid iDroid ref: $IDROID_REF" >&2; exit 1 ;;
           esac
           rm -rf /tmp/idroid
-          git clone --depth 1 --branch "$IDROID_REF" https://github.com/tiann/iDroid.git /tmp/idroid
+          git clone --depth 1 --branch "$IDROID_REF" https://github.com/angelokimhui/iDroid.git /tmp/idroid
           commit=$(git -C /tmp/idroid rev-parse HEAD)
           echo "IDROID_COMMIT=$commit" >> "$GITHUB_ENV"
-          echo "iDroid ref=$IDROID_REF commit=$commit"
+          echo "iDroid fork ref=$IDROID_REF commit=$commit"
 
-      - name: Apply Hyper iOS iDroid patches
+      - name: Verify iDroid fork iKernel changes
         run: |
           set -eu
-          python3 "$GITHUB_WORKSPACE/patches/ikernel-beta/apply.py" /tmp/idroid
           grep -q 'inline constexpr int kMaxFps = 120;' /tmp/idroid/kernel/hostlink.h
-          grep -q 'kRawBgraMagic' /tmp/idroid/kernel/hostlink.cpp
-          echo "patched iDroid beta: kMaxFps=120 + raw BGRA panel link"
+          grep -q 'kRawFrameMagic' /tmp/idroid/kernel/hostlink.cpp
+          grep -q 'PanelFrameWriter' /tmp/idroid/kernel/hostlink.cpp
+          echo "verified Hyper iOS iDroid fork iKernel panel-link changes"
 
       - name: Build ikernel (arm64 Android)
         run: |
@@ -136,11 +136,12 @@ jobs:
           fwsha=$(sha256sum "$PKG/bin/fwprep" | awk '{print $1}')
           psha=$(sha256sum "$PKG/bin/hyperios-panel" | awk '{print $1}')
           cat > "$PKG/SOURCE.txt" <<EOF
-          iDroid iKernel + fwprep (GPL-3.0-or-later), built for Hyper iOS from upstream source.
-          Repository: https://github.com/tiann/iDroid
+          iDroid iKernel + fwprep (GPL-3.0-or-later), built for Hyper iOS from the Hyper iOS iDroid fork (upstream tiann/iDroid).
+          Repository: https://github.com/angelokimhui/iDroid
+          Upstream: https://github.com/tiann/iDroid
           Ref: $IDROID_REF
           Commit: $IDROID_COMMIT
-          License: GPL-3.0-or-later; see LICENSE.ikernel and the upstream source at the commit above.
+          License: GPL-3.0-or-later; see LICENSE.ikernel and the fork/upstream source at the commit above.
           Build: Android NDK $NDK_VERSION, arm64-v8a, android-33; ikernel RelWithDebInfo stripped with llvm-strip; fwprep android arm64 cgo (LZFSE/zlib).
           hyperios-panel (MIT) is Hyper iOS's root-side KMS/evdev panel relay built from relay/hyperios-panel.c in the Hyper-iOS repository.
           This package contains no Apple, Xiaomi or Qualcomm firmware or binaries other than iDroid's iKernel/fwprep and Hyper iOS's relay.
@@ -149,7 +150,7 @@ jobs:
           runtime_format=1
           name=ikernel
           version=$IDROID_REF
-          source_repo=https://github.com/tiann/iDroid
+          source_repo=https://github.com/angelokimhui/iDroid
           source_ref=$IDROID_REF
           source_commit=$IDROID_COMMIT
           arch=arm64
@@ -184,8 +185,8 @@ jobs:
           else
             gh release create "$TAG" dist/* \
               --target "$GITHUB_SHA" \
-              --title "iDroid iKernel runtime $IDROID_REF (Hyper iOS stage package)" \
+              --title "iDroid iKernel runtime $IDROID_REF (Hyper iOS fork stage package)" \
               --prerelease \
-              --notes "Manual Hyper iOS runtime build of iDroid's iKernel + fwprep ($IDROID_REF, commit $IDROID_COMMIT, GPL-3.0-or-later). Source: https://github.com/tiann/iDroid/tree/$IDROID_COMMIT . In Hyper iOS use iOS tab → Get latest iKernel (or \`scripts/install-runtime.sh\`). fwprep prepares image/root on-device from the IPSW cached in Downloads. Contains no Apple firmware." \
+              --notes "Manual Hyper iOS runtime build of the Hyper iOS iDroid fork's iKernel + fwprep ($IDROID_REF, commit $IDROID_COMMIT, GPL-3.0-or-later). Source: https://github.com/angelokimhui/iDroid/tree/$IDROID_COMMIT (upstream https://github.com/tiann/iDroid). In Hyper iOS use iOS tab → Get latest iKernel (or \`scripts/install-runtime.sh\`). fwprep prepares image/root on-device from the IPSW cached in Downloads. Contains no Apple firmware." \
               --repo "$GITHUB_REPOSITORY"
           fi

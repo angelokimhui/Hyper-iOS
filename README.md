@@ -182,16 +182,16 @@ Permissions: the app declares **only `INTERNET`**, used for the user-initiated A
 
 ### Build and import the iDroid iKernel runtime
 
-The runtime package is built from upstream iDroid source on demand — it is **not** committed to this repo:
+The runtime package is built from the Hyper iOS iDroid fork ([angelokimhui/iDroid](https://github.com/angelokimhui/iDroid), default `main`) on demand — it is **not** committed to this repo:
 
 ```sh
-# On GitHub: Actions → ikernel-runtime → Run workflow (ref: beta, publish: true)
+# On GitHub: Actions → ikernel-runtime → Run workflow (ref: main, publish: true)
 # It builds with NDK 29 and publishes a prerelease:
-#   https://github.com/angelokimhui/Hyper-iOS/releases/tag/runtime-ikernel-beta
-# Asset: hyper-ios-ikernel-beta.tar.gz (GPL-3.0 iKernel + fwprep + MIT hyperios-panel + LICENSE + SOURCE + runtime.manifest)
+#   https://github.com/angelokimhui/Hyper-iOS/releases/tag/runtime-ikernel-main
+# Asset: hyper-ios-ikernel-main.tar.gz (GPL-3.0 iKernel + fwprep + MIT hyperios-panel + LICENSE + SOURCE + runtime.manifest)
 
 # Or install from Termux after downloading the tarball:
-su -c 'sh scripts/hyperios-ctl.sh install-runtime /path/to/hyper-ios-ikernel-beta.tar.gz'
+su -c 'sh scripts/hyperios-ctl.sh install-runtime /path/to/hyper-ios-ikernel-main.tar.gz'
 su -c 'sh scripts/hyperios-ctl.sh check'
 ```
 
@@ -238,7 +238,7 @@ The policy lint cannot prove that an arbitrary future launcher binary is safe. *
 | [akshaynexus/OneiOS](https://github.com/akshaynexus/OneiOS) | `e4d40073cb95b2e7641466afaeca9a758407db11` (2026-12-25) | Primary integration reference: stage-only switch beside Android, iKernel engine wiring, hardware bridges, Oryon/Adreno 830 notes. No code copied yet. MIT. |
 | [akshaynexus/OneOS](https://github.com/akshaynexus/OneOS) (`oneios` branch) | `f3d30f2bef6003df2f63734d9ab93a54f2fa1140` | Reference for the OneOS-style iOS page layout (large title, cards, footer primary action, terminal/probe UX). Not bundled; Hyper iOS app is a lean original Java implementation. |
 | [fahadalijaved/OneOS](https://github.com/fahadalijaved/OneOS) & [WeWaffles/OneLineage](https://github.com/WeWaffles/OneLineage) | — | Concept ancestry: container hot-switch model and companion-app foundation. |
-| [tiann/iDroid](https://github.com/tiann/iDroid) | `beta` (`1110f8eedd1e6f8467307d5e83c5b98b45e8f180`) | **Runtime engine source**: iKernel (native arm64 iOS processes + syscall shim) is the only target engine. Built on demand from the rolling `beta` tag by `.github/workflows/ikernel.yml` (GPL-3.0-or-later runtime prerelease with license + source notice); no iDroid source is vendored in this repo. |
+| [angelokimhui/iDroid](https://github.com/angelokimhui/iDroid) (fork of [tiann/iDroid](https://github.com/tiann/iDroid)) | fork `main` (`0dfd884`) | **Runtime engine source**: iKernel (native arm64 iOS processes + syscall shim) is the only target engine. Hyper iOS's panel-link changes live directly in the fork's `kernel/`; `.github/workflows/ikernel.yml` builds from it on demand (GPL-3.0-or-later runtime prerelease with license + source notice); no iDroid source is vendored in this repo. |
 | [superboyyy/hakios-arm64e-dada](https://github.com/superboyyy/hakios-arm64e-dada) | `f1ae906fcc43ba8f763663257724ba938fb820ab` | Hardware facts and bring-up clues for Xiaomi 15 (bare-metal, needs unlocked bootloader; not usable on this locked phone). |
 | [7Night-kqx/UniXNU-dada](https://github.com/7Night-kqx/UniXNU-dada) | `81981cdf679620bcd30457d1d518d3b93d753434` | Reading only: UEFI/UFS/board facts for `dada`; not usable under a locked bootloader. |
 | [UniXNU](https://github.com/UniXNU/UniXNU), [Droid-VM](https://github.com/Droid-VM), [metal2vulkan](https://github.com/steelbrain/metal2vulkan), [Mesa/Turnip](https://gitlab.freedesktop.org/mesa/mesa) | — | Upstream GPU/runtime foundations used by OneiOS and iDroid; no code copied into this repo. |
