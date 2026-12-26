@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.2 — 2026-12-26
+
+### Changed
+
+- **App icon:** mirrored horizontally (bite on the left) and changed into an original two-leaf fruit mark instead of a single-leaf silhouette, keeping the Xiaomi-style orange squircle background. App version 0.2.2 (versionCode 4).
+
 ## 0.2.1 — 2026-12-26
 
 ### Changed
