@@ -70,7 +70,21 @@ For each subsystem, record on real hardware:
 
 ### What "override Android" means on a locked bootloader
 
-A locked-bootloader Xiaomi 15 with temporary KernelSU root cannot replace HyperOS's SystemUI, launcher or boot image without writing system/boot partitions, which Hyper iOS will never do. The achievable equivalent is a **full-screen host surface**: our app/foreground service runs on top of HyperOS in immersive mode, iKernel's guest renders the whole screen there, and Return stops the session and reveals HyperOS untouched. OneiOS's direct DRM/KMS takeover and "real" launcher replacement would need an unlocked bootloader/kernel work, not this path.
+**A locked bootloader does NOT prevent UI takeover.** OneiOS runs its takeover on this same locked-bootloader/temp-root class of phone without flashing anything: it only **stops and restarts Android's userspace services for the session**. Its `session-mode=takeover` does:
+
+- `setprop ctl.stop zygote` / `zygote_secondary`, then kills `system_server`/zygote once stopped; optionally stops `takeover-stops` services (`cameraserver`, `mediaextractor`, `media.tuner`, `perfmond`, `wificond`, …) to free RAM;
+- stops `surfaceflinger` and the vendor composer (`vendor.qti.hardware.display.composer*`), then lets the session own DRM/KMS directly;
+- takes the touchscreen exclusively via evdev while reading (never grabbing) side keys for the Volume Up+Down return;
+- on return restarts composer → SurfaceFlinger → zygote/services (or relies on reboot) so HyperOS comes back in place, with no partition writes.
+
+Your **HyperBoot** repository (the old HyperLineage link now redirects to `angelokimhui/HyperBoot`) proves the same pattern on this exact Xiaomi 15 + KernelSU setup: stop HyperOS zygote + SurfaceFlinger for the session, restart the vendor composer without HyperOS SurfaceFlinger, let the guest SurfaceFlinger own the screen, then restart HyperOS zygote/SurfaceFlinger on return. HyperBoot even keeps guest `/data` under `/data/local/tmp/hyperboot/guestdata` and uses a deadman reboot fallback. While the HyperOS framework is stopped there is **no HyperOS gesture interception** — that's why it works.
+
+For Hyper iOS + iDroid iKernel there are two display routes:
+
+1. **Hosted app surface (no service stops — interim):** keep HyperOS + SurfaceFlinger running, show iKernel frames in our full-screen SurfaceView. HyperOS gesture navigation/SystemUI still receive edge swipes and will fight the guest (what you noticed); this is only a bring-up step.
+2. **Takeover (target):** stop HyperOS framework (`zygote`, `system_server`), optionally `takeover-stops`, stop `surfaceflinger` + composer, and run a **root-side host display/input relay** that connects to iKernel's panel link and presents frames directly through DRM/KMS while reading touchscreen evdev (`/dev/input/event7`) → `IDTC`/`IDKY`. iKernel stays userspace. Return stops iKernel/relay then restarts composer, SurfaceFlinger, zygote and services; a reboot always restores HyperOS. This is the OneiOS/HyperBoot equivalent and needs no unlocked bootloader or system/boot writes.
+
+The current Hyper iOS scripts/app implement the launcher and panel-link-less start only; the Android service-stop/restart takeover layer and direct KMS+evdev relay are still to be added (`session-mode=takeover` in our `config/ikernel.conf` / launcher).
 
 ### Layer 1 — software display + touch (first visible UI)
 
@@ -97,7 +111,9 @@ iOS app → Metal → metal2vulkan (+ reims-vgpu protocol) → Vulkan → Mesa T
 - **Known risks from OneiOS SM8750 notes:** KGSL allocation flags/VA limits, Turnip shader translation, Adreno thermal pwrlevel resets, sync/fence handling, and keeping enough RAM for HyperOS to return.
 - If the iDroid GPU host proves too limited, the fallback is to port OneiOS's `ikernel-gpuhost` + `metal2vulkan-rt` + Turnip package for the same SM8750/Adreno 830 target (OneiOS's S25 profile is the closest reference), while keeping OneOS-style stage/launcher contract.
 
-### Layer 3 — zero-copy present and Android takeover polish
+### Layer 3 — takeover service-stop/restart and zero-copy present
 
-- After correctness, move from RGBA copies to `AHardwareBuffer`/`SurfaceControl` (or a SurfaceView `HardwareBuffer` path) to reduce present overhead at 120 Hz; input and frame pacing use Choreographer/vsync; keep panel power messages mapped to brightness.
-- Full-screen session should be a foreground service (with notification) so HyperOS cannot freeze the app; optionally hide status/navigation bars while keeping the Return chord and a visible way back. Never flash or modify system partitions.
+- Implement `takeover`: before starting iKernel, save current init service states, stop `zygote`/`zygote_secondary`, wait/kill `system_server`, stop optional `takeover-stops` and composer/SurfaceFlinger; start the root relay; on Return/SIGTERM stop relay + iKernel and restart composer, SurfaceFlinger, zygote and stopped services (with the existing HyperOS return safety and reboot fallback). HyperBoot's `hb_switch.sh`/`hb_return.sh` are the direct Xiaomi 15 reference for the service list and display handover; OneiOS's `oneios_switch.sh`/`oneios_return.sh` are the reference for saving/restoring service state, the Volume Up+Down watcher outside the guest, and the stop lock.
+- Before/alongside takeover, the app-level SurfaceView path can still be used for quick bring-up (power, touch, screenshots) but should not be described as gesture-free takeover.
+- After correctness, move from RGBA copies to DRM/KMS scanout (KMS atomic/dumb buffer) or `AHardwareBuffer` zero-copy to reduce present overhead at 120 Hz; frame pacing uses vsync; keep panel power messages mapped to brightness.
+- If the app stays in the loop during takeover, it needs a foreground service/notification so HyperOS cannot freeze it; in full takeover HyperOS zygote is stopped and the relay runs outside the app. Never flash or modify system partitions.

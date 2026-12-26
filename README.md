@@ -248,11 +248,10 @@ Full credits and license notes: [CREDITS.md](CREDITS.md). Upstream pin notes: [d
 
 ## Roadmap
 
-1. **Validate the first real `image/root` boot** on the Xiaomi 15 (IPSW download, SHA-256 cache and `fwprep` init are in place; no Apple files in git).
-2. **Host the hostlink relays** (panel/touch display, audio, battery, Wi-Fi, Bluetooth) on the Xiaomi 15 and add a foreground session service so the app can launch iKernel without being frozen.
-3. **Bring up 2D display + touch** under iKernel with HyperOS still alive; verify first frame and the return hook on real hardware; then enable `/dev/kgsl-3d0` + `/dev/udmabuf` through Turnip + `metal2vulkan` on Adreno 830 v2 and record first flip/frame counters.
+1. **Panel-link display + touch relay:** connect to iKernel's panel link (`IDFB` RGBA frames → `IDTC`/`IDKY` input) so SpringBoard is visible. The first quick path is a full-screen SurfaceView; the real path is the root-side DRM/KMS + evdev relay. Hostlink audio/battery/Wi-Fi/Bluetooth relays follow.
+2. **Takeover via service stops (no unlocked bootloader needed):** like OneiOS's `session-mode=takeover` and HyperBoot's `hb_switch.sh`/`hb_return.sh`, save init service states, stop `zygote`/`system_server` (+ optional `takeover-stops`), stop SurfaceFlinger/composer, run the root display/input relay; on Return restart composer → SurfaceFlinger → zygote/services. HyperOS gestures disappear while its framework is stopped; reboot always recovers.
+3. **GPU acceleration:** build/stage iDroid's GPU stack (or adapt OneiOS SM8750's `ikernel-gpuhost` + `metal2vulkan-rt` + Turnip) and enable `/dev/kgsl-3d0` + `/dev/udmabuf` on Adreno 830 v2; record first GPU frame/back-end counters.
 4. **Bridge Wi-Fi and Bluetooth** (AIDL `IWifi`/`IBluetoothHci`), then **radio/mobile data** (AIDL radio + QRTR/QMI; resolve `CONFIG_QRTR=n`), audio, camera, sensors, haptics and power.
-5. **Only then** discuss takeover and broader hardware; keep locked-bootloader users on the hosted, stage-only path.
 
 ---
 
