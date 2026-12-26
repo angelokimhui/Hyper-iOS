@@ -299,6 +299,7 @@ typedef struct {
   uint32_t src_split;
   int include_norm;
   int fast_panel;
+  int initial_front_pending;
   int fb_next;
   int fb_pending[3];
   int pending_q[4];
@@ -1332,15 +1333,24 @@ static int append_present_planes(Kms* k, Plane* left, Plane* right, int split, i
     uint32_t half = (uint32_t)k->panel_w / 2;
     if (lsrc < 1) lsrc = 1;
     if (lsrc >= (uint32_t)k->fb_w) lsrc = (uint32_t)k->fb_w / 2;
-    plane_props_rect(left, k->crtc, fb, 0, 0, lsrc, (uint32_t)k->fb_h, 0, 0, half,
+    // Keep both halves at the same scale: split the destination at the same fraction
+    // of the panel width as the source split, so an even source split (needed by the
+    // SDE scaler) does not shift or duplicate the centre column.
+    uint32_t dst_left = (uint32_t)(((uint64_t)k->panel_w * lsrc + (uint32_t)k->fb_w / 2) /
+                                   (uint32_t)k->fb_w);
+    if (dst_left < 1) dst_left = 1;
+    if (dst_left >= (uint32_t)k->panel_w) dst_left = (uint32_t)k->panel_w - 1;
+    if (dst_left == 0) dst_left = half;
+    uint32_t dst_right = (uint32_t)k->panel_w - dst_left;
+    plane_props_rect(left, k->crtc, fb, 0, 0, lsrc, (uint32_t)k->fb_h, 0, 0, dst_left,
                      (uint32_t)k->panel_h, include_norm, 0, &pl);
     if (!aa_obj(a, left->id, pl.n, pl.props, pl.vals)) return 0;
     plane_props_rect(right, k->crtc, fb, lsrc, 0, (uint32_t)k->fb_w - lsrc, (uint32_t)k->fb_h,
-                     half, 0, half, (uint32_t)k->panel_h, include_norm, zpos_right, &pl);
+                     dst_left, 0, dst_right, (uint32_t)k->panel_h, include_norm, zpos_right, &pl);
     if (!aa_obj(a, right->id, pl.n, pl.props, pl.vals)) return 0;
   } else {
     plane_props_rect(left, k->crtc, fb, 0, 0, (uint32_t)k->fb_w, (uint32_t)k->fb_h, 0, 0,
-                     (uint32_t)k->panel_w, (uint32_t)k->panel_h, 0, 0, &pl);
+                     (uint32_t)k->panel_w, (uint32_t)k->panel_h, include_norm, 0, &pl);
     if (!aa_obj(a, left->id, pl.n, pl.props, pl.vals)) return 0;
   }
   return 1;
@@ -1555,9 +1565,10 @@ static int build_candidates(Kms* k, Candidate* out, int max) {
       } \
   } while (0)
   if (k->fast_panel) {
-    // The SDE planes that scale a linear ABGR8888 dumb buffer are a pair of primary/VIG
-    // planes on different pipes, so try those first instead of walking every overlay pair
-    // with a costly reset/mode commit.
+    // A single full-width plane avoids any centre split seam. Try it first; the SDE
+    // split-plane pair stays as the fallback for pipes that cannot scale 1170->1200 in one.
+    for (int i = 0; i < npr; i++) ADD(primaries[i], NULL, 0, 0);
+    for (int i = 0; i < no; i++) ADD(overlays[i], NULL, 0, 0);
     ADD_PRIMARY_PAIRS_DISTINCT();
     ADD_PRIMARY_OVERLAY();
     ADD_OVERLAY_PAIRS();
@@ -1565,9 +1576,9 @@ static int build_candidates(Kms* k, Candidate* out, int max) {
     ADD_OVERLAY_PAIRS();
     ADD_PRIMARY_OVERLAY();
     ADD_PRIMARY_PAIRS();
+    for (int i = 0; i < no; i++) ADD(overlays[i], NULL, 0, 0);
+    for (int i = 0; i < npr; i++) ADD(primaries[i], NULL, 0, 0);
   }
-  for (int i = 0; i < no; i++) ADD(overlays[i], NULL, 0, 0);
-  for (int i = 0; i < npr; i++) ADD(primaries[i], NULL, 0, 0);
 #undef ADD
 #undef ADD_PRIMARY_PAIRS
 #undef ADD_PRIMARY_PAIRS_DISTINCT
@@ -1582,7 +1593,7 @@ static int geometry_candidates(Kms* k, Candidate* c, uint32_t* lsrcs, int* norms
     uint32_t base = (uint32_t)k->fb_w / 2;
     uint32_t up = (base + 1u) & ~1u;
     uint32_t down = base & ~1u;
-    uint32_t ls[6] = {base, up, down, up, down, base};
+    uint32_t ls[6] = {up, down, base, up, down, base};
     int ns[6] = {1, 1, 1, 0, 0, 0};
     for (int i = 0; i < 6 && n < max; i++) {
       if (ls[i] < 1 || ls[i] >= (uint32_t)k->fb_w) continue;
@@ -1745,6 +1756,8 @@ static int kms_modeset(Kms* k) {
   k->fb_next = k->fast_panel ? 1 : 0;
   k->pending_n = 0;
   memset(k->fb_pending, 0, sizeof k->fb_pending);
+  k->initial_front_pending = k->fast_panel;
+  if (k->fast_panel) k->fb_pending[0] = 1;  // fb[0] is on glass until the first flip event
   k->display_ready = 1;
   return 1;
 }
@@ -1989,6 +2002,10 @@ static int kms_reap_flips(Kms* k, int timeout_ms) {
       reaped++;
     }
     off += ev.length;
+  }
+  if (reaped > 0 && k->initial_front_pending) {
+    k->initial_front_pending = 0;
+    k->fb_pending[0] = 0;  // the first flip completed: the modeset's fb[0] is off the glass
   }
   return reaped;
 }
