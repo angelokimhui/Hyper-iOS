@@ -701,7 +701,8 @@ cmd_run() {
         _i=$((_i + 1))
       done
       if [ "$_gpu_up" != 1 ] &&
-         [ -f "$STAGE/gpu/lib/libvulkan_freedreno.so" ] && [ -f "$STAGE/gpu/bin/libidroid_vulkan.so" ]; then
+         [ -f "$STAGE/gpu/lib/libvulkan_freedreno.so" ] && [ -f "$STAGE/gpu/bin/libidroid_vulkan.so" ] &&
+         [ -f "$STAGE/gpu/bin/libfile_redirect_hook.so" ] && [ -f "$STAGE/gpu/bin/libhook_impl.so" ]; then
         log "GPU host system-driver attempt failed; retrying with bundled Turnip"
         kill -TERM "$GPU_PID" 2>/dev/null || true
         sleep 0.3

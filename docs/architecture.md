@@ -55,7 +55,7 @@ Hyper iOS keeps the **base idea of OneiOS** — run an iOS guest beside the runn
 | Path | Purpose | Present today? |
 | --- | --- | --- |
 | `bin/hyperios-launch` | Canonical launcher installed by `install-runtime.sh`; starts iKernel and records the session | **No** until a runtime is imported |
-| `runtime/` | iDroid iKernel package: `bin/ikernel`, `runtime.manifest`, optional `bin/ikernel-gpuhost`, `lib/`, `share/`, `LICENSE.ikernel`, `SOURCE.txt` | **No**; built on demand by `.github/workflows/ikernel.yml` |
+| `runtime/` | iDroid iKernel package: `bin/ikernel`, `runtime.manifest`, optional `bin/ikernel-gpuhost` + GPU shim/helper binaries, `lib/` (Reims/Turnip libraries), `share/` (guest helpers and `share/gpu/reims-graphics.bundle`), `LICENSE.ikernel`, `SOURCE.txt` | **No**; built on demand by `.github/workflows/ikernel.yml` |
 | `config/ikernel.conf` | Strict `KEY=VALUE` runtime config, generated once by `install-runtime.sh` | **No** until a runtime is imported |
 | `image/manifest.json` + `image/root/` | User-prepared iOS root from an IPSW (iDroid-style `root/` with System/Data volumes); Apple files stay out of git | **No** |
 | `logs/session.pid` + `logs/ikernel.log` | Written by the launcher while a session runs; `session.pid` is read by `return` | **No** |
@@ -158,7 +158,7 @@ guest_program=/sbin/launchd
 - `root` must stay a relative path inside the stage; absolute paths and `..` are refused.
 - `guest_program` defaults to `/sbin/launchd` (the iDroid boot entry); other guest programs can be set for tests.
 - `home_cores=1` passes `--home-cores`; MTE/thermal/RAM handling stays under HyperOS control. No Samsung clock or thermal overrides are inherited.
-- If `gpu` is set and `runtime/bin/ikernel-gpuhost` is executable, `--gpu <socket>` is added; otherwise it is left out.
+- If `gpu` is set and `gpu/bin/ikernel-gpuhost` (or `runtime/bin/ikernel-gpuhost`) is executable, `--gpu <socket>` and the GPU host env flags are added; otherwise they are left out. `install-runtime` stages the package's GPU payload under `$STAGE/gpu` and adds `gpu=$STAGE/logs/gpu.sock` to `config/ikernel.conf` when it is not already set.
 - Hostlink sockets are optional in this phase; iDroid waits for/uses relays when configured, and without them a session has no visible display or audio.
 
 ## 6. Hardware bridge model (planned)

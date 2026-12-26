@@ -6,7 +6,8 @@
 #
 # PACKAGE is either an unpacked directory or a gzip tar (.tar.gz / .tgz) built by
 # .github/workflows/ikernel.yml. The package must contain runtime.manifest, bin/ikernel
-# and may contain bin/ikernel-gpuhost, lib/, share/, LICENSE* and SOURCE*.
+# and may contain bin/ikernel-gpuhost + GPU host libraries/bundle, lib/, share/, LICENSE*
+# and SOURCE*.
 #
 # Writes only inside the stage (/data/local/tmp/hyperios by default). No system, boot or
 # block-device path is ever touched; archives with absolute paths, "..", symlinks or
@@ -88,7 +89,7 @@ case "$STAGE" in
 esac
 [ -L "$STAGE" ] && refuse "stage must not be a symlink: $STAGE"
 [ -e "$STAGE" ] || mkdir -p "$STAGE" || refuse "cannot create stage: $STAGE"
-for d in bin config image logs reports runtime; do
+for d in bin config gpu image logs reports runtime; do
   [ -L "$STAGE/$d" ] && refuse "stage subdirectory must not be a symlink: $STAGE/$d"
 done
 mkdir -p "$STAGE/bin" "$STAGE/config" "$STAGE/image" "$STAGE/logs" "$STAGE/reports" "$STAGE/runtime" ||
@@ -205,6 +206,13 @@ m_dnssha=$(manifest_get guest_dns_sha256)
 m_cellsha=$(manifest_get guest_cellular_sha256)
 m_camsha=$(manifest_get guest_camera_sha256)
 m_zoomsha=$(manifest_get guest_camera_zoom_sha256)
+m_gpuhostsha=$(manifest_get gpu_host_sha256)
+m_gpucompilesha=$(manifest_get gpu_compile_sha256)
+m_gpuvgpusha=$(manifest_get gpu_vgpu_sha256)
+m_gpushimsha=$(manifest_get gpu_shim_sha256)
+m_gputurnipsha=$(manifest_get gpu_turnip_sha256)
+m_gpubundlesha=$(manifest_get gpu_bundle_sha256)
+m_gpubundleplist=$(manifest_get gpu_bundle_plist_sha256)
 m_license=$(manifest_get license)
 m_repo=$(manifest_get source_repo)
 m_ref=$(manifest_get source_ref)
@@ -221,6 +229,14 @@ esac
 [ ! -L "$TMP/bin/ikernel" ] || refuse "bin/ikernel must not be a symlink"
 if [ -f "$TMP/bin/ikernel-gpuhost" ] && [ -L "$TMP/bin/ikernel-gpuhost" ]; then
   refuse "bin/ikernel-gpuhost must not be a symlink"
+fi
+if [ -f "$TMP/bin/ikernel-gpuhost" ]; then
+  for _gf in bin/libreims_vgpu_compile.so lib/libreims_vgpu.so \
+             share/gpu/reims-graphics.bundle/reims-graphics \
+             share/gpu/reims-graphics.bundle/Info.plist; do
+    [ -f "$TMP/$_gf" ] || refuse "GPU host package is incomplete: missing $_gf"
+    [ ! -L "$TMP/$_gf" ] || refuse "$_gf must not be a symlink"
+  done
 fi
 actual=$(sha256_file "$TMP/bin/ikernel") || refuse "no sha256sum/shasum available to verify the runtime"
 [ "$actual" = "$m_sha" ] || refuse "bin/ikernel sha256 mismatch (manifest $m_sha, file $actual)"
@@ -260,12 +276,35 @@ fi
 [ -n "$m_cellsha" ] && verify_optional_hash "$TMP/share/guest/daemons/idroid-cellular" "guest cellular" "$m_cellsha"
 [ -n "$m_camsha" ] && verify_optional_hash "$TMP/share/guest/camera/ISP.mediacapture" "guest camera" "$m_camsha"
 [ -n "$m_zoomsha" ] && verify_optional_hash "$TMP/share/guest/camera/idroid-camera-zoom.dylib" "guest camera zoom" "$m_zoomsha"
+if [ -f "$TMP/bin/ikernel-gpuhost" ]; then
+  [ -n "$m_gpuhostsha" ] || refuse "runtime manifest has no gpu_host_sha256 for bin/ikernel-gpuhost"
+  [ -n "$m_gpucompilesha" ] || refuse "runtime manifest has no gpu_compile_sha256 for bin/libreims_vgpu_compile.so"
+  [ -n "$m_gpuvgpusha" ] || refuse "runtime manifest has no gpu_vgpu_sha256 for lib/libreims_vgpu.so"
+  [ -n "$m_gpubundlesha" ] || refuse "runtime manifest has no gpu_bundle_sha256 for share/gpu/reims-graphics.bundle/reims-graphics"
+  [ -n "$m_gpubundleplist" ] || refuse "runtime manifest has no gpu_bundle_plist_sha256 for share/gpu/reims-graphics.bundle/Info.plist"
+  verify_optional_hash "$TMP/bin/ikernel-gpuhost" "bin/ikernel-gpuhost" "$m_gpuhostsha"
+  verify_optional_hash "$TMP/bin/libreims_vgpu_compile.so" "bin/libreims_vgpu_compile.so" "$m_gpucompilesha"
+  verify_optional_hash "$TMP/lib/libreims_vgpu.so" "lib/libreims_vgpu.so" "$m_gpuvgpusha"
+  verify_optional_hash "$TMP/share/gpu/reims-graphics.bundle/reims-graphics" "GPU guest bundle" "$m_gpubundlesha"
+  verify_optional_hash "$TMP/share/gpu/reims-graphics.bundle/Info.plist" "GPU guest bundle plist" "$m_gpubundleplist"
+fi
+[ -n "$m_gpushimsha" ] && verify_optional_hash "$TMP/bin/libidroid_vulkan.so" "bin/libidroid_vulkan.so" "$m_gpushimsha"
+[ -n "$m_gputurnipsha" ] && verify_optional_hash "$TMP/lib/libvulkan_freedreno.so" "lib/libvulkan_freedreno.so" "$m_gputurnipsha"
 
 
 chmod 755 "$TMP/bin/ikernel"
 if [ -f "$TMP/bin/ikernel-gpuhost" ]; then
   chmod 755 "$TMP/bin/ikernel-gpuhost"
 fi
+for _gf in bin/libreims_vgpu_compile.so bin/libidroid_vulkan.so \
+           bin/libfile_redirect_hook.so bin/libgsl_alloc_hook.so \
+           bin/libhook_impl.so bin/libmain_hook.so \
+           lib/libreims_vgpu.so lib/libvulkan_freedreno.so \
+           share/gpu/reims-graphics.bundle/reims-graphics; do
+  if [ -f "$TMP/$_gf" ]; then
+    chmod 755 "$TMP/$_gf"
+  fi
+done
 if [ -f "$TMP/bin/fwprep" ]; then
   chmod 755 "$TMP/bin/fwprep"
 fi
@@ -304,6 +343,58 @@ if [ -f "$STAGE/runtime/bin/hyperios-hostlinks" ]; then
   mv -f "$STAGE/bin/hyperios-hostlinks.new" "$STAGE/bin/hyperios-hostlinks" || refuse "cannot install hyperios-hostlinks"
 fi
 
+# Stage the optional GPU host payload (Reims/Metal2Vulkan host, its library and shader
+# compile helper, Vulkan shim/Turnip fallback, and the guest Metal bundle) under
+# $STAGE/gpu so a runtime update always carries GPU acceleration with it.
+gpu_ready=0
+if [ -f "$STAGE/runtime/bin/ikernel-gpuhost" ]; then
+  GSTAGE="$STAGE/.gpu-stage.$$"
+  rm -rf "$GSTAGE" 2>/dev/null || true
+  mkdir -p "$GSTAGE/bin" "$GSTAGE/lib" "$GSTAGE/guest" || refuse "cannot create GPU staging directory"
+  cp "$STAGE/runtime/bin/ikernel-gpuhost" "$GSTAGE/bin/ikernel-gpuhost" || refuse "cannot stage GPU host"
+  cp "$STAGE/runtime/bin/libreims_vgpu_compile.so" "$GSTAGE/bin/libreims_vgpu_compile.so" || refuse "cannot stage GPU compile helper"
+  cp "$STAGE/runtime/lib/libreims_vgpu.so" "$GSTAGE/lib/libreims_vgpu.so" || refuse "cannot stage GPU library"
+  for _gf in libidroid_vulkan.so libfile_redirect_hook.so libgsl_alloc_hook.so \
+             libhook_impl.so libmain_hook.so libvulkan_freedreno.so; do
+    if [ -f "$STAGE/runtime/bin/$_gf" ]; then
+      cp "$STAGE/runtime/bin/$_gf" "$GSTAGE/bin/$_gf" || refuse "cannot stage GPU helper $_gf"
+    elif [ -f "$STAGE/runtime/lib/$_gf" ]; then
+      cp "$STAGE/runtime/lib/$_gf" "$GSTAGE/lib/$_gf" || refuse "cannot stage GPU library $_gf"
+    fi
+  done
+  cp -R "$STAGE/runtime/share/gpu/reims-graphics.bundle" "$GSTAGE/guest/reims-graphics.bundle" || refuse "cannot stage GPU guest bundle"
+  if [ -f "$STAGE/runtime/share/gpu/NOTICES.txt" ]; then
+    cp "$STAGE/runtime/share/gpu/NOTICES.txt" "$GSTAGE/NOTICES.txt" || refuse "cannot stage GPU notices"
+  fi
+  chmod 755 "$GSTAGE/bin/ikernel-gpuhost" "$GSTAGE/bin/libreims_vgpu_compile.so" \
+    "$GSTAGE/guest/reims-graphics.bundle/reims-graphics" || refuse "cannot chmod GPU payload"
+  for _gf in "$GSTAGE"/bin/*.so "$GSTAGE"/lib/*.so; do
+    if [ -f "$_gf" ]; then
+      chmod 755 "$_gf" 2>/dev/null || true
+    fi
+  done
+  OLD_GPU=""
+  if [ -e "$STAGE/gpu" ]; then
+    OLD_GPU="$STAGE/.gpu-old.$$"
+    rm -rf "$OLD_GPU" 2>/dev/null || true
+    mv "$STAGE/gpu" "$OLD_GPU" || { rm -rf "$GSTAGE"; refuse "cannot set aside old GPU payload"; }
+  fi
+  if mv "$GSTAGE" "$STAGE/gpu"; then
+    gpu_ready=1
+    if [ -n "$OLD_GPU" ]; then
+      rm -rf "$OLD_GPU" 2>/dev/null || true
+    fi
+  else
+    if [ -n "$OLD_GPU" ] && [ -d "$OLD_GPU" ]; then
+      mv "$OLD_GPU" "$STAGE/gpu" 2>/dev/null || true
+    fi
+    rm -rf "$GSTAGE" 2>/dev/null || true
+    refuse "cannot install GPU payload into $STAGE/gpu"
+  fi
+elif [ -x "$STAGE/gpu/bin/ikernel-gpuhost" ]; then
+  gpu_ready=1
+fi
+
 if [ ! -f "$STAGE/config/ikernel.conf" ]; then
   cat > "$STAGE/config/ikernel.conf" <<EOF
 # Hyper iOS iKernel config (generated by install-runtime $VERSION; edit carefully).
@@ -326,9 +417,19 @@ wifi_socket=$STAGE/logs/wifi.sock
 # Optional hostlink bridges (uncomment when a relay is staged):
 # panel_port=27042
 # panel_socket=$STAGE/logs/panel.sock
-# gpu=$STAGE/logs/gpu.sock
 EOF
+  if [ "$gpu_ready" = 1 ]; then
+    printf 'gpu=%s/logs/gpu.sock\n' "$STAGE" >> "$STAGE/config/ikernel.conf"
+  else
+    printf '# gpu=%s/logs/gpu.sock\n' "$STAGE" >> "$STAGE/config/ikernel.conf"
+  fi
   chmod 600 "$STAGE/config/ikernel.conf"
+elif [ "$gpu_ready" = 1 ] && ! grep -q '^gpu=' "$STAGE/config/ikernel.conf" 2>/dev/null; then
+  # Upgrade an older config that predates GPU packaging without touching user keys.
+  if [ -s "$STAGE/config/ikernel.conf" ] && [ -n "$(tail -c 1 "$STAGE/config/ikernel.conf" 2>/dev/null)" ]; then
+    printf '\n' >> "$STAGE/config/ikernel.conf"
+  fi
+  printf 'gpu=%s/logs/gpu.sock\n' "$STAGE" >> "$STAGE/config/ikernel.conf" || refuse "cannot enable GPU in $STAGE/config/ikernel.conf"
 fi
 
 say "runtime=installed"
@@ -349,6 +450,13 @@ if [ -x "$STAGE/bin/hyperios-hostlinks" ]; then
   say "host_bridge=installed"
 else
   say "host_bridge=missing (audio/Wi-Fi/network/camera bridges need the updated runtime package)"
+fi
+if [ "$gpu_ready" = 1 ] && [ -x "$STAGE/gpu/bin/ikernel-gpuhost" ] &&
+   [ -f "$STAGE/gpu/lib/libreims_vgpu.so" ] &&
+   [ -f "$STAGE/gpu/guest/reims-graphics.bundle/reims-graphics" ]; then
+  say "gpu_host=installed"
+else
+  say "gpu_host=missing (2D/CPU rendering; GPU host payload not in runtime package)"
 fi
 if [ -d "$STAGE/runtime/share/guest" ] && find "$STAGE/runtime/share/guest" -type f 2>/dev/null | grep -q .; then
   say "guest_helpers=packaged"

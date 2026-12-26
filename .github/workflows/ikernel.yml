@@ -57,6 +57,17 @@ jobs:
           sh scripts/build-guest.sh /tmp/idroid dist/guest
           find dist/guest -type f -exec ls -lh {} +
 
+      - name: Build GPU guest Metal bundle (Reims/Metal2Vulkan)
+        run: |
+          set -eu
+          cd /tmp/idroid
+          bash scripts/gpu-sources.sh reims-vgpu
+          IOS_MIN="$(xcrun --sdk iphoneos --show-sdk-version | awk -F. '{print $1 ".0"}')"
+          IOS_MIN="$IOS_MIN" JOBS="$(sysctl -n hw.ncpu)" bash scripts/build-gpu.sh bundle
+          mkdir -p "$GITHUB_WORKSPACE/dist/guest/gpu"
+          cp -R /tmp/idroid/build/gpu/bundle/reims-graphics.bundle "$GITHUB_WORKSPACE/dist/guest/gpu/"
+          ls -lh "$GITHUB_WORKSPACE/dist/guest/gpu/reims-graphics.bundle"
+
       - name: Upload guest binaries
         uses: actions/upload-artifact@v4
         with:
@@ -69,9 +80,10 @@ jobs:
     needs: guest
     if: ${{ always() && needs.guest.result != 'failure' && needs.guest.result != 'cancelled' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 75
     env:
       NDK_VERSION: 29.0.14206865
+      RVG_COMMITTED_METALLIBS: 1
     steps:
       - uses: actions/checkout@v4
 
@@ -163,6 +175,98 @@ jobs:
             -laaudio -lcamera2ndk -lmediandk -landroid -ldl -lm
           ls -lh /tmp/hyperios-panel /tmp/hyperios-hostlinks
 
+      - name: Compute iDroid GPU cache key
+        id: gpu-key
+        run: |
+          set -eu
+          echo "key=${{ env.NDK_VERSION }}-${IDROID_COMMIT}-v1" >> "$GITHUB_OUTPUT"
+
+      - name: Restore iDroid GPU library cache
+        id: gpu-dist
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/idroid/build/gpu/dist
+          key: gpu-dist-${{ steps.gpu-key.outputs.key }}
+
+      - name: Restore iDroid GPU source cache
+        if: steps.gpu-dist.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            /tmp/idroid/work/src/reims-vgpu
+            /tmp/idroid/work/src/metal2vulkan
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: gpu-src-${{ steps.gpu-key.outputs.key }}
+
+      - name: Build iDroid GPU library (Reims/Metal2Vulkan)
+        if: steps.gpu-dist.outputs.cache-hit != 'true'
+        run: |
+          set -eu
+          cd /tmp/idroid
+          bash scripts/gpu-sources.sh reims-vgpu metal2vulkan
+          cd work/src/reims-vgpu
+          rustup toolchain install
+          rustup target add aarch64-linux-android
+          cd /tmp/idroid
+          bash scripts/build-gpu.sh lib
+          STRIP=$(echo "$ANDROID_NDK"/toolchains/llvm/prebuilt/*/bin/llvm-strip)
+          "$STRIP" --strip-debug build/gpu/dist/lib/libreims_vgpu.so build/gpu/dist/bin/reims-vgpu-compile
+          ls -lh build/gpu/dist/lib/libreims_vgpu.so build/gpu/dist/bin/reims-vgpu-compile
+
+      - name: Save iDroid GPU library cache
+        if: steps.gpu-dist.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: /tmp/idroid/build/gpu/dist
+          key: gpu-dist-${{ steps.gpu-key.outputs.key }}
+
+      - name: Save iDroid GPU source cache
+        if: steps.gpu-dist.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            /tmp/idroid/work/src/reims-vgpu
+            /tmp/idroid/work/src/metal2vulkan
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: gpu-src-${{ steps.gpu-key.outputs.key }}
+
+      - name: Build iDroid GPU host
+        run: |
+          set -eu
+          cd /tmp/idroid
+          bash scripts/build-gpu.sh host
+          ls -lh build/gpu/host/bin/gpu-host build/gpu/host/bin/reims-vgpu-compile build/gpu/host/lib/libreims_vgpu.so
+
+      - name: Restore iDroid GPU driver cache
+        id: gpu-driver
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/idroid/build/gpu/driver
+          key: gpu-driver-${{ steps.gpu-key.outputs.key }}
+
+      - name: Build iDroid GPU Vulkan shim + Turnip driver
+        if: steps.gpu-driver.outputs.cache-hit != 'true'
+        run: |
+          set -eu
+          cd /tmp/idroid
+          bash scripts/gpu-sources.sh libadrenotools mesa
+          if ! command -v meson >/dev/null 2>&1; then
+            python3 -m pip install --user --break-system-packages meson mako packaging pyyaml
+          fi
+          sudo apt-get update -q
+          sudo apt-get install -y -q bison flex glslang-tools pkg-config patch
+          PATH="$HOME/.local/bin:$PATH" PANVK=none bash scripts/build-gpu.sh driver
+          ls -lh build/gpu/driver
+
+      - name: Save iDroid GPU driver cache
+        if: steps.gpu-driver.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: /tmp/idroid/build/gpu/driver
+          key: gpu-driver-${{ steps.gpu-key.outputs.key }}
+
       - name: Download guest helper binaries
         if: inputs.guest_run_id == ''
         uses: actions/download-artifact@v4
@@ -191,12 +295,35 @@ jobs:
           echo "SAFE_REF=$SAFE_REF" >> "$GITHUB_ENV"
           PKG=/tmp/hyper-ios-ikernel
           rm -rf "$PKG" dist
-          mkdir -p "$PKG/bin" dist
+          mkdir -p "$PKG/bin" "$PKG/lib" "$PKG/share/gpu" dist
           cp /tmp/idroid/build/android/ikernel "$PKG/bin/ikernel"
           cp /tmp/idroid/build/android/fwprep "$PKG/bin/fwprep"
           cp /tmp/hyperios-panel "$PKG/bin/hyperios-panel"
           cp /tmp/hyperios-hostlinks "$PKG/bin/hyperios-hostlinks"
+          STRIP=$(echo "$ANDROID_NDK"/toolchains/llvm/prebuilt/*/bin/llvm-strip)
+          test -x "$STRIP"
+          test -x /tmp/idroid/build/gpu/host/bin/gpu-host
+          test -f /tmp/idroid/build/gpu/host/lib/libreims_vgpu.so
+          "$STRIP" -o "$PKG/bin/ikernel-gpuhost" /tmp/idroid/build/gpu/host/bin/gpu-host
+          "$STRIP" -o "$PKG/bin/libreims_vgpu_compile.so" /tmp/idroid/build/gpu/host/bin/reims-vgpu-compile
+          "$STRIP" -o "$PKG/lib/libreims_vgpu.so" /tmp/idroid/build/gpu/host/lib/libreims_vgpu.so
+          for f in libidroid_vulkan.so libfile_redirect_hook.so libgsl_alloc_hook.so libhook_impl.so libmain_hook.so; do
+            test -f "/tmp/idroid/build/gpu/driver/$f"
+            "$STRIP" -o "$PKG/bin/$f" "/tmp/idroid/build/gpu/driver/$f"
+          done
+          test -f /tmp/idroid/build/gpu/driver/libvulkan_freedreno.so
+          "$STRIP" -o "$PKG/lib/libvulkan_freedreno.so" /tmp/idroid/build/gpu/driver/libvulkan_freedreno.so
+          test -s /tmp/idroid/build/gpu/host/LICENSES.txt
+          test -s /tmp/idroid/build/gpu/driver/LICENSES.txt
+          {
+            cat /tmp/idroid/build/gpu/host/LICENSES.txt
+            echo
+            cat /tmp/idroid/build/gpu/driver/LICENSES.txt
+          } > "$PKG/share/gpu/NOTICES.txt"
           find /tmp/guest-binaries -name '*.dSYM' -type d -prune -exec rm -rf {} + 2>/dev/null || true
+          test -d /tmp/guest-binaries/gpu/reims-graphics.bundle
+          mv /tmp/guest-binaries/gpu/reims-graphics.bundle "$PKG/share/gpu/reims-graphics.bundle"
+          rm -rf /tmp/guest-binaries/gpu
           mkdir -p "$PKG/share/guest"
           cp -R /tmp/guest-binaries/. "$PKG/share/guest/"
           cp /tmp/idroid/LICENSE "$PKG/LICENSE.ikernel"
@@ -210,6 +337,13 @@ jobs:
           cellsha=$(sha256sum "$PKG/share/guest/daemons/idroid-cellular" | awk '{print $1}')
           camsha=$(sha256sum "$PKG/share/guest/camera/ISP.mediacapture" | awk '{print $1}')
           zoomsha=$(sha256sum "$PKG/share/guest/camera/idroid-camera-zoom.dylib" | awk '{print $1}')
+          gpuhostsha=$(sha256sum "$PKG/bin/ikernel-gpuhost" | awk '{print $1}')
+          gpucompilesha=$(sha256sum "$PKG/bin/libreims_vgpu_compile.so" | awk '{print $1}')
+          gpuvgpusha=$(sha256sum "$PKG/lib/libreims_vgpu.so" | awk '{print $1}')
+          gpushimsha=$(sha256sum "$PKG/bin/libidroid_vulkan.so" | awk '{print $1}')
+          gputurnipsha=$(sha256sum "$PKG/lib/libvulkan_freedreno.so" | awk '{print $1}')
+          gpubundlesha=$(sha256sum "$PKG/share/gpu/reims-graphics.bundle/reims-graphics" | awk '{print $1}')
+          gpubundleplist=$(sha256sum "$PKG/share/gpu/reims-graphics.bundle/Info.plist" | awk '{print $1}')
           cat > "$PKG/SOURCE.txt" <<EOF
           iDroid iKernel + fwprep (GPL-3.0-or-later), built for Hyper iOS from the Hyper iOS iDroid fork (upstream tiann/iDroid).
           Repository: https://github.com/angelokimhui/iDroid
@@ -220,6 +354,7 @@ jobs:
           Build: Android NDK $NDK_VERSION, arm64-v8a, android-33; ikernel RelWithDebInfo stripped with llvm-strip; fwprep android arm64 cgo (LZFSE/zlib).
           hyperios-panel + hyperios-hostlinks (MIT) are Hyper iOS's root-side relays built from relay/*.c in the Hyper-iOS repository.
           Guest helpers under share/guest (iDroidAudio HAL plug-in, idroid-dns, idroid-cellular, ISP.mediacapture, idroid-camera-zoom) are built from the same fork commit's guest/ sources and are GPL-3.0-or-later.
+          GPU host payload (bin/ikernel-gpuhost, bin/libreims_vgpu_compile.so, lib/libreims_vgpu.so, bin/libidroid_vulkan.so, hook libraries, lib/libvulkan_freedreno.so and share/gpu/reims-graphics.bundle) is built from the same fork commit's GPU sources (reims-vgpu, metal2vulkan, Mesa Turnip, libadrenotools); their license notices are in share/gpu/NOTICES.txt.
           This package contains no Apple, Xiaomi or Qualcomm firmware or binaries other than iDroid's binaries and Hyper iOS's relays.
           EOF
           cat > "$PKG/runtime.manifest" <<EOF
@@ -240,10 +375,17 @@ jobs:
           guest_cellular_sha256=$cellsha
           guest_camera_sha256=$camsha
           guest_camera_zoom_sha256=$zoomsha
+          gpu_host_sha256=$gpuhostsha
+          gpu_compile_sha256=$gpucompilesha
+          gpu_vgpu_sha256=$gpuvgpusha
+          gpu_shim_sha256=$gpushimsha
+          gpu_turnip_sha256=$gputurnipsha
+          gpu_bundle_sha256=$gpubundlesha
+          gpu_bundle_plist_sha256=$gpubundleplist
           license=GPL-3.0-or-later
           EOF
           tar -czf "dist/hyper-ios-ikernel-${SAFE_REF}.tar.gz" -C "$PKG" \
-            runtime.manifest SOURCE.txt LICENSE.ikernel bin/ikernel bin/fwprep bin/hyperios-panel bin/hyperios-hostlinks share
+            runtime.manifest SOURCE.txt LICENSE.ikernel bin lib share
           (cd dist && sha256sum "hyper-ios-ikernel-${SAFE_REF}.tar.gz" > "hyper-ios-ikernel-${SAFE_REF}.tar.gz.sha256")
           ls -lh dist
           cat "dist/hyper-ios-ikernel-${SAFE_REF}.tar.gz.sha256"

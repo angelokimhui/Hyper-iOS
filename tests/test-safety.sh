@@ -322,6 +322,62 @@ out=$(HYPERIOS_STAGE="$TMP/stage-runtime-guest-bad" HYPERIOS_ALLOW_CUSTOM_STAGE=
 check_eq "bad guest helper hash refused" "2" "$rc"
 check_contains "bad guest helper hash names mismatch" "guest dns sha256 mismatch" "$out"
 
+# GPU host payload in a runtime package is hash-checked, staged under gpu/ and enabled in config.
+RT_GPU="$TMP/runtime-gpu"
+make_runtime_pkg "$RT_GPU" "test-gpu-1"
+mkdir -p "$RT_GPU/lib" "$RT_GPU/share/gpu/reims-graphics.bundle"
+printf '#!/bin/sh\necho fake gpu host\n' > "$RT_GPU/bin/ikernel-gpuhost"
+printf 'fake compile helper\n' > "$RT_GPU/bin/libreims_vgpu_compile.so"
+printf 'fake vgpu library\n' > "$RT_GPU/lib/libreims_vgpu.so"
+printf 'fake metal bundle\n' > "$RT_GPU/share/gpu/reims-graphics.bundle/reims-graphics"
+printf '<plist/>\n' > "$RT_GPU/share/gpu/reims-graphics.bundle/Info.plist"
+chmod +x "$RT_GPU/bin/ikernel-gpuhost" "$RT_GPU/share/gpu/reims-graphics.bundle/reims-graphics"
+{
+  printf 'gpu_host_sha256=%s\n' "$(sha256_file "$RT_GPU/bin/ikernel-gpuhost")"
+  printf 'gpu_compile_sha256=%s\n' "$(sha256_file "$RT_GPU/bin/libreims_vgpu_compile.so")"
+  printf 'gpu_vgpu_sha256=%s\n' "$(sha256_file "$RT_GPU/lib/libreims_vgpu.so")"
+  printf 'gpu_bundle_sha256=%s\n' "$(sha256_file "$RT_GPU/share/gpu/reims-graphics.bundle/reims-graphics")"
+  printf 'gpu_bundle_plist_sha256=%s\n' "$(sha256_file "$RT_GPU/share/gpu/reims-graphics.bundle/Info.plist")"
+} >> "$RT_GPU/runtime.manifest"
+GPU_STAGE="$TMP/stage-runtime-gpu"
+mkdir -p "$GPU_STAGE/config" "$GPU_STAGE/image/root"
+printf 'phone_display=1170x2604@3' > "$GPU_STAGE/config/ikernel.conf"
+printf '{}\n' > "$GPU_STAGE/image/manifest.json"
+out=$(HYPERIOS_STAGE="$GPU_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$CTL" install-runtime "$RT_GPU" 2>&1); rc=$?
+check_eq "GPU runtime install succeeds" "0" "$rc"
+check_contains "GPU runtime reports host installed" "gpu_host=installed" "$out"
+check_eq "GPU host staged executable in gpu/bin" "yes" "$(if [ -x "$GPU_STAGE/gpu/bin/ikernel-gpuhost" ]; then echo yes; else echo no; fi)"
+check_eq "GPU compile helper staged in gpu/bin" "yes" "$(if [ -x "$GPU_STAGE/gpu/bin/libreims_vgpu_compile.so" ]; then echo yes; else echo no; fi)"
+check_eq "GPU vgpu library staged in gpu/lib" "yes" "$(if [ -f "$GPU_STAGE/gpu/lib/libreims_vgpu.so" ]; then echo yes; else echo no; fi)"
+check_eq "GPU guest bundle staged under gpu/guest" "yes" "$(if [ -f "$GPU_STAGE/gpu/guest/reims-graphics.bundle/reims-graphics" ]; then echo yes; else echo no; fi)"
+check_contains "GPU runtime enables gpu socket in existing config" "gpu=$GPU_STAGE/logs/gpu.sock" "$(cat "$GPU_STAGE/config/ikernel.conf")"
+check_contains "GPU runtime migration keeps existing config keys" "phone_display=1170x2604@3" "$(cat "$GPU_STAGE/config/ikernel.conf")"
+out=$(HYPERIOS_STAGE="$GPU_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$GPU_STAGE/bin/hyperios-launch" --stage "$GPU_STAGE" --print 2>&1); rc=$?
+check_eq "launcher --print with staged GPU package succeeds" "0" "$rc"
+check_contains "launcher passes staged gpu socket" "'--gpu' '$GPU_STAGE/logs/gpu.sock'" "$out"
+check_contains "launcher uses staged GPU env flags" "'--system-env' 'CA_DISABLE_PRECOMPILED_PIPELINES=1'" "$out"
+
+RT_GPU_BAD="$TMP/runtime-gpu-bad"
+cp -R "$RT_GPU" "$RT_GPU_BAD"
+sed -i 's/^gpu_host_sha256=.*/gpu_host_sha256=0000000000000000000000000000000000000000000000000000000000000000/' "$RT_GPU_BAD/runtime.manifest"
+out=$(HYPERIOS_STAGE="$TMP/stage-runtime-gpu-bad" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$CTL" install-runtime "$RT_GPU_BAD" 2>&1); rc=$?
+check_eq "bad GPU host hash refused" "2" "$rc"
+check_contains "bad GPU host hash names mismatch" "bin/ikernel-gpuhost sha256 mismatch" "$out"
+
+RT_GPU_BAD2="$TMP/runtime-gpu-incomplete"
+cp -R "$RT_GPU" "$RT_GPU_BAD2"
+rm -f "$RT_GPU_BAD2/lib/libreims_vgpu.so"
+out=$(HYPERIOS_STAGE="$TMP/stage-runtime-gpu-incomplete" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$CTL" install-runtime "$RT_GPU_BAD2" 2>&1); rc=$?
+check_eq "incomplete GPU package refused" "2" "$rc"
+check_contains "incomplete GPU package names missing file" "GPU host package is incomplete: missing lib/libreims_vgpu.so" "$out"
+
+RT_GPU_BAD3="$TMP/runtime-gpu-nohash"
+cp -R "$RT_GPU" "$RT_GPU_BAD3"
+sed -i '/^gpu_vgpu_sha256=/d' "$RT_GPU_BAD3/runtime.manifest"
+out=$(HYPERIOS_STAGE="$TMP/stage-runtime-gpu-nohash" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$CTL" install-runtime "$RT_GPU_BAD3" 2>&1); rc=$?
+check_eq "GPU package missing manifest hash refused" "2" "$rc"
+check_contains "GPU package missing hash names manifest field" "runtime manifest has no gpu_vgpu_sha256" "$out"
+
 mkdir -p "$TMP/traversal-src/sub"
 printf 'escape\n' > "$TMP/traversal-src/escape.txt"
 tar -czPf "$TMP/runtime-traversal.tgz" -C "$TMP/traversal-src/sub" ../escape.txt
