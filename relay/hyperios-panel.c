@@ -488,7 +488,7 @@ static int read_file_all(const char* path, uint8_t** out, size_t* out_len) {
   int fd = open(path, O_RDONLY | O_CLOEXEC);
   if (fd < 0) return 0;
   struct stat st;
-  if (fstat(fd, &st) < 0 || st.st_size <= 0 || st.st_size > 1024 * 1024) {
+  if (fstat(fd, &st) < 0 || st.st_size <= 0 || st.st_size > 80 * 1024 * 1024) {
     close(fd);
     return 0;
   }
@@ -1166,8 +1166,12 @@ static int hfc_load(const char* path) {
   hfc_free();
   uint8_t* buf = NULL;
   size_t len = 0;
-  if (!read_file_all(path, &buf, &len)) return 0;
+  if (!read_file_all(path, &buf, &len)) {
+    fprintf(stderr, "panel: HFC snapshot read failed: %s\n", path);
+    return 0;
+  }
   if (len < 32 || memcmp(buf, "HHFC", 4) != 0 || get_le32(buf + 4) != 1) {
+    fprintf(stderr, "panel: HFC snapshot header invalid (%zu bytes)\n", len);
     free(buf);
     return 0;
   }
@@ -1181,6 +1185,8 @@ static int hfc_load(const char* path) {
   if (g_hfc.fb_w == 0 || g_hfc.fb_h == 0 || g_hfc.fb_w > 4096 || g_hfc.fb_h > 4096 || g_hfc.pitch < g_hfc.fb_w * 4u ||
       !g_hfc.format || nplanes == 0 || nplanes > 2 || data_size == 0 ||
       data_size != g_hfc.pitch * g_hfc.fb_h || data_size > 64u * 1024u * 1024u) {
+    fprintf(stderr, "panel: HFC snapshot geometry invalid (%ux%u pitch=%u fmt=0x%x planes=%u data=%u len=%zu)\n",
+            g_hfc.fb_w, g_hfc.fb_h, g_hfc.pitch, g_hfc.format, nplanes, data_size, len);
     free(buf);
     return 0;
   }
@@ -1198,7 +1204,11 @@ static int hfc_load(const char* path) {
     uint64_t mm = get_le64(buf + off); off += 8;
     if (mm != UINT64_MAX) { hp->has_multirect = 1; hp->multirect_mode = mm; }
   }
-  if (off + data_size > len) { free(buf); return 0; }
+  if (off + data_size > len) {
+    fprintf(stderr, "panel: HFC snapshot truncated (need %zu, have %zu)\n", off + (size_t)data_size, len);
+    free(buf);
+    return 0;
+  }
   g_hfc.pixels = malloc(data_size);
   if (!g_hfc.pixels) { free(buf); return 0; }
   memcpy(g_hfc.pixels, buf + off, data_size);
