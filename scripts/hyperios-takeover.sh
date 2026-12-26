@@ -10,10 +10,11 @@
 # stops iKernel and restarts composer -> SurfaceFlinger -> zygote so HyperOS comes back.
 #
 # This only stops/starts userspace services, writes inside the stage, and temporarily raises
-# the GPU/CPU devfreq/cpufreq minimum-frequency floors while the guest session runs (original
-# values restored before HyperOS starts); it never flashes, remounts or writes a system/boot/
-# vendor/product/odm partition. A reboot always restores HyperOS. A restore that does not bring
-# system_server/activity back within 90 s triggers a reboot fallback as a last resort.
+# the CPU cpufreq minimum-frequency floors while the guest session runs (original values
+# restored before HyperOS starts); GPU frequency stays on the stock governor. It never
+# flashes, remounts or writes a system/boot/vendor/product/odm partition. A reboot always
+# restores HyperOS. A restore that does not bring system_server/activity back within 90 s
+# triggers a reboot fallback as a last resort.
 #
 # Usage:
 #   hyperios-takeover.sh start     Start a detached takeover session (returns immediately)
@@ -157,11 +158,11 @@ stop_ikernel() {
     "$STAGE/logs/battery.sock" "$STAGE/logs/gpu.sock" 2>/dev/null || true
 }
 
-# Optional runtime-only performance floors while the guest session owns the display. All
-# controls are sysfs frequency floors; original values are saved under $STAGE/logs and
-# restored before HyperOS starts. Thermal limiting/maximums stay untouched.
+# Optional runtime-only CPU performance floors while the guest session owns the display.
+# GPU frequency stays under the stock msm-adreno-tz governor. Original CPU values are saved
+# under $STAGE/logs and restored before HyperOS starts; maximums and thermal controls stay
+# untouched.
 BOOST_STATE="$STAGE/logs/boost.state"
-GPU_DEVFREQ="/sys/class/devfreq/3d00000.qcom,kgsl-3d0"
 CPU_POLICY0="/sys/devices/system/cpu/cpufreq/policy0"
 CPU_POLICY6="/sys/devices/system/cpu/cpufreq/policy6"
 
@@ -183,17 +184,11 @@ boost_write() {
   fi
 }
 
-BOOST_GPU_FLOOR=0
-BOOST_GUARD_LAST=0
-
 boost_apply() {
   [ -f "$BOOST_STATE" ] && boost_restore
   : > "$BOOST_STATE" 2>/dev/null || { log "boost: cannot create $BOOST_STATE"; return 0; }
-  boost_save_node "$GPU_DEVFREQ/min_freq"
   boost_save_node "$CPU_POLICY0/scaling_min_freq"
   boost_save_node "$CPU_POLICY6/scaling_min_freq"
-  boost_write "$GPU_DEVFREQ/min_freq" 1100000000 "gpu_min_freq"
-  [ -w "$GPU_DEVFREQ/min_freq" ] && BOOST_GPU_FLOOR=1100000000
   boost_write "$CPU_POLICY0/scaling_min_freq" 2400000 "cpu0_min_freq"
   boost_write "$CPU_POLICY6/scaling_min_freq" 3072000 "cpu6_min_freq"
 }
@@ -206,47 +201,7 @@ boost_restore() {
     printf '%s\n' "$_br_val" > "$_br_node" 2>/dev/null || true
   done < "$BOOST_STATE"
   rm -f "$BOOST_STATE" 2>/dev/null || true
-  BOOST_GPU_FLOOR=0
-  BOOST_GUARD_LAST=0
-  log "boost: restored original frequency floors"
-}
-
-# Keep the full GPU boost only while the GPU zone is comfortably below throttle range;
-# step down for 2 s checks if it gets hot and step back up after it cools.
-boost_guard() {
-  [ -f "$BOOST_STATE" ] || return 0
-  _bg_now=$(date +%s 2>/dev/null || echo 0)
-  [ "$_bg_now" -gt 0 ] || return 0
-  [ $((_bg_now - BOOST_GUARD_LAST)) -ge 2 ] || return 0
-  BOOST_GUARD_LAST=$_bg_now
-  _bg_t=0
-  for _bg_z in /sys/class/thermal/thermal_zone*; do
-    case "$(cat "$_bg_z/type" 2>/dev/null || true)" in
-      gpuss-*) _bg_v=$(cat "$_bg_z/temp" 2>/dev/null || echo 0)
-        case "$_bg_v" in ''|*[!0-9]*) _bg_v=0 ;; esac
-        [ "$_bg_v" -gt "$_bg_t" ] && _bg_t=$_bg_v ;;
-    esac
-  done
-  [ "$_bg_t" -gt 0 ] || return 0
-  _bg_floor=$BOOST_GPU_FLOOR
-  if [ "$BOOST_GPU_FLOOR" = 1100000000 ]; then
-    [ "$_bg_t" -ge 97000 ] && _bg_floor=900000000
-  elif [ "$BOOST_GPU_FLOOR" = 900000000 ]; then
-    if [ "$_bg_t" -ge 100000 ]; then
-      _bg_floor=734000000
-    elif [ "$_bg_t" -le 90000 ]; then
-      _bg_floor=1100000000
-    fi
-  else
-    if [ "$_bg_t" -le 92000 ]; then
-      _bg_floor=900000000
-    fi
-  fi
-  [ "$_bg_floor" != "$BOOST_GPU_FLOOR" ] || return 0
-  if printf '%s\n' "$_bg_floor" > "$GPU_DEVFREQ/min_freq" 2>/dev/null; then
-    BOOST_GPU_FLOOR=$_bg_floor
-    log "boost: thermal guard gpuss=${_bg_t}mC -> gpu_min_freq=$_bg_floor"
-  fi
+  log "boost: restored original CPU frequency floors"
 }
 
 # Start composer -> SurfaceFlinger -> zygote and wait for ActivityManager. Used by both the
@@ -803,7 +758,6 @@ cmd_run() {
       log "deadman: no guest frame after 8 minutes; restoring HyperOS"
       break
     fi
-    boost_guard
     sleep 0.3
   done
 }
