@@ -25,20 +25,24 @@ echo "guest build: iPhoneOS SDK $SDK_VER, min $MIN_VER"
 
 # --- speaker HAL plug-in (guest/audio) ------------------------------------
 IOS_HEADERS=$(xcrun --sdk iphoneos --show-sdk-path)/System/Library/Frameworks/CoreAudio.framework/Headers
-EXTRA=""
+HAL_HEADERS=""
 if [ ! -f "$IOS_HEADERS/AudioServerPlugIn.h" ]; then
   MAC_HEADERS=$(xcrun --sdk macosx --show-sdk-path)/System/Library/Frameworks/CoreAudio.framework/Headers
   HDR="$OUT/.hal-headers/CoreAudio"
   mkdir -p "$HDR"
   ln -sf "$MAC_HEADERS/AudioServerPlugIn.h" "$HDR/AudioServerPlugIn.h"
   ln -sf "$MAC_HEADERS/AudioHardwareBase.h" "$HDR/AudioHardwareBase.h"
-  EXTRA="-idirafter $OUT/.hal-headers"
+  HAL_HEADERS="$OUT/.hal-headers"
 fi
-xcrun -sdk iphoneos clang $EXTRA -arch arm64e -miphoneos-version-min="$MIN_VER" \
+set -- -arch arm64e -miphoneos-version-min="$MIN_VER" \
   -O1 -g -Wall -Wno-unused-parameter -bundle \
   -framework CoreFoundation -framework CoreAudio -lobjc \
   "$FORK/guest/audio/idroid_audio.c" \
   -o "$OUT/audio/iDroidAudio.driver/iDroidAudio"
+if [ -n "$HAL_HEADERS" ]; then
+  set -- -idirafter "$HAL_HEADERS" "$@"
+fi
+xcrun -sdk iphoneos clang "$@"
 codesign -f -s - "$OUT/audio/iDroidAudio.driver/iDroidAudio"
 cp "$FORK/guest/audio/Info.plist" "$OUT/audio/iDroidAudio.driver/Info.plist"
 

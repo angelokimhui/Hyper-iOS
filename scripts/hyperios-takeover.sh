@@ -438,8 +438,7 @@ cmd_start() {
 }
 
 stop_aux_pid() {
-  _ap_var=$1
-  _ap_pid=$2
+  _ap_pid=$1
   [ -n "$_ap_pid" ] || return 0
   kill -TERM "$_ap_pid" 2>/dev/null || true
   _i=0
@@ -514,15 +513,15 @@ restore_hyperos() {
   boost_restore
   rm -f "$RETURN_FILE" 2>/dev/null || true
   if [ -n "${AUDIO_PID:-}" ]; then
-    stop_aux_pid AUDIO "$AUDIO_PID"
+    stop_aux_pid "$AUDIO_PID"
     AUDIO_PID=""
   fi
   if [ -n "${NET_PID:-}" ]; then
-    stop_aux_pid NET "$NET_PID"
+    stop_aux_pid "$NET_PID"
     NET_PID=""
   fi
   if [ -n "${CAMERA_PID:-}" ]; then
-    stop_aux_pid CAMERA "$CAMERA_PID"
+    stop_aux_pid "$CAMERA_PID"
     CAMERA_PID=""
   fi
   rm -f "$STAGE/image/camera.sock" "$STAGE/image/volume.sock" "$STAGE/image/network-v4" "$STAGE/image/network-dns" 2>/dev/null || true
