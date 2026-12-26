@@ -20,6 +20,11 @@ on:
         required: true
         type: boolean
         default: true
+      guest_run_id:
+        description: 'Optional existing run id whose guest-binaries artifact to reuse (skips the macOS guest build)'
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: write
@@ -27,6 +32,7 @@ permissions:
 jobs:
   guest:
     name: Build iDroid guest helpers (audio, DNS, cellular, camera)
+    if: ${{ inputs.guest_run_id == '' }}
     runs-on: macos-15
     timeout-minutes: 20
     steps:
@@ -61,6 +67,7 @@ jobs:
   ikernel:
     name: Build iDroid iKernel runtime package
     needs: guest
+    if: ${{ always() && needs.guest.result != 'failure' && needs.guest.result != 'cancelled' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -157,10 +164,23 @@ jobs:
           ls -lh /tmp/hyperios-panel /tmp/hyperios-hostlinks
 
       - name: Download guest helper binaries
+        if: inputs.guest_run_id == ''
         uses: actions/download-artifact@v4
         with:
           name: guest-binaries
           path: /tmp/guest-binaries
+
+      - name: Reuse guest helper binaries from existing run
+        if: inputs.guest_run_id != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GUEST_RUN_ID: ${{ inputs.guest_run_id }}
+        run: |
+          set -eu
+          case "$GUEST_RUN_ID" in ''|*[!0-9]*) echo "invalid guest_run_id: $GUEST_RUN_ID" >&2; exit 1 ;; esac
+          rm -rf /tmp/guest-binaries
+          gh run download "$GUEST_RUN_ID" --repo "$GITHUB_REPOSITORY" --name guest-binaries --dir /tmp/guest-binaries
+          find /tmp/guest-binaries -maxdepth 4 -type f | head -20
 
       - name: Package stage runtime
         env:
@@ -176,6 +196,7 @@ jobs:
           cp /tmp/idroid/build/android/fwprep "$PKG/bin/fwprep"
           cp /tmp/hyperios-panel "$PKG/bin/hyperios-panel"
           cp /tmp/hyperios-hostlinks "$PKG/bin/hyperios-hostlinks"
+          find /tmp/guest-binaries -name '*.dSYM' -type d -prune -exec rm -rf {} + 2>/dev/null || true
           mkdir -p "$PKG/share/guest"
           cp -R /tmp/guest-binaries/. "$PKG/share/guest/"
           cp /tmp/idroid/LICENSE "$PKG/LICENSE.ikernel"
