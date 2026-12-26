@@ -61,6 +61,20 @@ validate_stage() {
   fi
 }
 
+sha256_of() {
+  if [ ! -f "$1" ]; then
+    printf 'missing\n'
+    return 0
+  fi
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" 2>/dev/null | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" 2>/dev/null | awk '{print $1}'
+  else
+    printf 'unavailable\n'
+  fi
+}
+
 config_get() {
   _key=$1
   _def=$2
@@ -225,7 +239,7 @@ cmd_start() {
      tr '\0' ' ' < "/proc/$_ik/cmdline" 2>/dev/null | grep -qE 'hyperios|ikernel'; then
     refuse "an iKernel session is already running (pid $_ik); return to HyperOS first"
   fi
-  rm -f "$RETURN_FILE" "$OK_FILE" "$STAGE/logs/display_ok" 2>/dev/null || true
+  rm -f "$RETURN_FILE" "$OK_FILE" "$STAGE/logs/display_ok" "$STAGE/logs/calib.bin" "$STAGE/logs/hfc.bin" 2>/dev/null || true
 
   _setsid=$(command -v setsid 2>/dev/null || true)
   [ -n "$_setsid" ] || _setsid=/system/bin/setsid
@@ -321,19 +335,48 @@ cmd_run() {
   IK_LAUNCH_PID=$!
   sleep 3
 
-  # Snapshot the active CRTC calibration (OLED demura LUTs, IGC/GC/gamut/SPR) and the
-  # skip-blending demura HFC plane framebuffer while HyperOS display services are still alive.
-  # The relay re-applies both in its activation commit so the panel keeps its factory
-  # burn-in/mura compensation and colour calibration.
-  log "capturing panel calibration + demura HFC snapshot"
-  if "$STAGE/bin/hyperios-panel" --save-calib "$STAGE/logs/calib.bin" --save-hfc "$STAGE/logs/hfc.bin" >> "$PANEL_LOG" 2>&1; then
-    if [ -s "$STAGE/logs/calib.bin" ] && [ -s "$STAGE/logs/hfc.bin" ]; then
-      log "calibration + HFC snapshot captured ($STAGE/logs/calib.bin, $STAGE/logs/hfc.bin)"
-    else
-      log "warning: only part of the calibration/HFC snapshot was captured"
+  # Dynamically pull the CURRENT panel calibration + demura HFC data from the live composer.
+  # Nothing is baked into the runtime or reused from an older session: every takeover captures
+  # fresh CRTC calibration blobs and the active skip-blending HFC framebuffer/planes, so any
+  # HyperOS update, anti-aging recalibration or panel-config change is picked up automatically.
+  rm -f "$STAGE/logs/calib.bin" "$STAGE/logs/hfc.bin" "$STAGE/logs/demura.current" 2>/dev/null || true
+  log "capturing current panel calibration + demura HFC snapshot from live composer"
+  if "$STAGE/bin/hyperios-panel" --save-calib "$STAGE/logs/calib.bin" --save-hfc "$STAGE/logs/hfc.bin" >> "$PANEL_LOG" 2>&1 &&
+     [ -s "$STAGE/logs/calib.bin" ] && [ -s "$STAGE/logs/hfc.bin" ]; then
+    _calib_sha=$(sha256_of "$STAGE/logs/calib.bin")
+    _hfc_sha=$(sha256_of "$STAGE/logs/hfc.bin")
+    _cfg_file=$(ls -t /mnt/vendor/persist/display/demura_config_* 2>/dev/null | head -n 1 || true)
+    _cfg_name=none
+    _cfg_size=0
+    _cfg_sha=missing
+    if [ -n "$_cfg_file" ] && [ -r "$_cfg_file" ]; then
+      _cfg_name=$(basename "$_cfg_file")
+      _cfg_size=$(wc -c < "$_cfg_file" 2>/dev/null | tr -d ' \t\r\n')
+      _cfg_sha=$(sha256_of "$_cfg_file")
     fi
+    {
+      printf 'calib_sha256=%s\n' "$_calib_sha"
+      printf 'hfc_sha256=%s\n' "$_hfc_sha"
+      printf 'config_name=%s\n' "$_cfg_name"
+      printf 'config_size=%s\n' "${_cfg_size:-0}"
+      printf 'config_sha256=%s\n' "$_cfg_sha"
+    } > "$STAGE/logs/demura.current"
+    _changed=fresh
+    if [ -f "$STAGE/logs/demura.previous" ]; then
+      _changed=no
+      for _k in calib_sha256 hfc_sha256 config_name config_size config_sha256; do
+        _old=$(sed -n "s/^$_k=//p" "$STAGE/logs/demura.previous" 2>/dev/null | head -n 1)
+        _new=$(sed -n "s/^$_k=//p" "$STAGE/logs/demura.current" 2>/dev/null | head -n 1)
+        if [ "$_old" != "$_new" ]; then
+          _changed=yes
+        fi
+      done
+    fi
+    cp -f "$STAGE/logs/demura.current" "$STAGE/logs/demura.previous" 2>/dev/null || true
+    log "demura/calibration snapshot pulled from live composer (changed_since_last=$_changed config=$_cfg_name calib=$_calib_sha hfc=$_hfc_sha)"
   else
-    log "warning: calibration/HFC snapshot failed; relay will fall back without demura"
+    rm -f "$STAGE/logs/calib.bin" "$STAGE/logs/hfc.bin" "$STAGE/logs/demura.current" 2>/dev/null || true
+    log "warning: live calibration/HFC capture failed; relay will fall back without demura"
   fi
 
   # Stop framework and display owners. composer holds DRM master on this phone, so it must stop
