@@ -106,6 +106,8 @@ sha256_file() {
 }
 
 TMP=""
+# Invoked indirectly through trap.
+# shellcheck disable=SC2329
 cleanup() {
   if [ -n "$TMP" ] && [ -d "$TMP" ]; then
     rm -rf "$TMP" 2>/dev/null || true

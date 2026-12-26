@@ -16,7 +16,6 @@ VERSION="0.2.0"
 DEFAULT_STAGE="/data/local/tmp/hyperios"
 STAGE="${HYPERIOS_STAGE:-$DEFAULT_STAGE}"
 MODE="run"
-SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 PATH="/system/bin:/system/xbin:/vendor/bin:${PATH:-/usr/bin:/bin}"
 export PATH
 LC_ALL=C
@@ -225,6 +224,8 @@ printf '%s\n' "$child" > "$PIDFILE"
 cleanup() {
   rm -f "$PIDFILE" 2>/dev/null || true
 }
+# Invoked indirectly through trap.
+# shellcheck disable=SC2329
 on_signal() {
   kill -TERM "$child" 2>/dev/null || true
 }
