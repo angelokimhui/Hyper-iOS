@@ -16,6 +16,7 @@
 
 #define _GNU_SOURCE
 #include <arpa/inet.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/input.h>
@@ -1102,6 +1103,65 @@ static int kms_flip(Kms* k) {
   return 1;
 }
 
+// Backlight: HyperOS stops the panel backlight when display services stop, so a takeover
+// must restore it. The kernel exposes /sys/class/backlight/panel0-backlight (max 8191).
+static char g_backlight_dir[256];
+static int g_backlight_max;
+
+static void backlight_init(void) {
+  g_backlight_dir[0] = 0;
+  g_backlight_max = 0;
+  const char* preferred = "/sys/class/backlight/panel0-backlight";
+  int maxv = 0;
+  char path[320];
+  snprintf(path, sizeof path, "%s/max_brightness", preferred);
+  FILE* f = fopen(path, "r");
+  if (f) {
+    if (fscanf(f, "%d", &maxv) != 1) maxv = 0;
+    fclose(f);
+    if (maxv > 0) {
+      snprintf(g_backlight_dir, sizeof g_backlight_dir, "%s", preferred);
+      g_backlight_max = maxv;
+      return;
+    }
+  }
+  DIR* d = opendir("/sys/class/backlight");
+  if (!d) return;
+  struct dirent* e;
+  while ((e = readdir(d)) != NULL) {
+    if (e->d_name[0] == '.') continue;
+    snprintf(path, sizeof path, "/sys/class/backlight/%s/max_brightness", e->d_name);
+    f = fopen(path, "r");
+    if (!f) continue;
+    maxv = 0;
+    if (fscanf(f, "%d", &maxv) != 1) maxv = 0;
+    fclose(f);
+    if (maxv > 0) {
+      snprintf(g_backlight_dir, sizeof g_backlight_dir, "/sys/class/backlight/%s", e->d_name);
+      g_backlight_max = maxv;
+      break;
+    }
+  }
+  closedir(d);
+}
+
+static void backlight_set_pct(int pct) {
+  if (!g_backlight_max || !g_backlight_dir[0]) return;
+  if (pct < 0) pct = 0;
+  if (pct > 100) pct = 100;
+  int val = (int)(((long)g_backlight_max * pct + 50) / 100);
+  if (pct > 0 && val < 1) val = 1;
+  char path[320];
+  snprintf(path, sizeof path, "%s/brightness", g_backlight_dir);
+  int fd = open(path, O_WRONLY | O_CLOEXEC);
+  if (fd < 0) return;
+  char buf[32];
+  int n = snprintf(buf, sizeof buf, "%d\n", val);
+  ssize_t ignored = write(fd, buf, (size_t)n);
+  (void)ignored;
+  close(fd);
+}
+
 static void touch_return_request(const char* path) {
   int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
   if (fd >= 0) {
@@ -1398,6 +1458,13 @@ static int run_relay(const char* stage, int port, int connect_timeout_ms) {
     kms_close(&kms);
     return 11;
   }
+  backlight_init();
+  if (g_backlight_max) {
+    backlight_set_pct(60);
+    fprintf(stderr, "panel: backlight %s max=%d set to 60%%\n", g_backlight_dir, g_backlight_max);
+  } else {
+    fprintf(stderr, "panel: warning: no /sys/class/backlight device found\n");
+  }
   int sock = tcp_connect(port, connect_timeout_ms);
   if (sock < 0) {
     fprintf(stderr, "panel: panel link did not appear within %d ms\n", connect_timeout_ms);
@@ -1471,8 +1538,15 @@ static int run_relay(const char* stage, int port, int connect_timeout_ms) {
         fprintf(stderr, "panel: %llu frames shown (seq=%u)\n", (unsigned long long)frames, c);
       }
     } else if (magic == PL_MAGIC_POWER) {
-      // IDPW: a = panel on, b = refresh Hz, c = brightness (1..65536).
-      // The panel backlight stays as HyperOS left it; nothing to do for bring-up.
+      // IDPW: a = panel on, b = refresh Hz, c = brightness fraction (0..65536).
+      if (a == 0) {
+        backlight_set_pct(0);
+      } else {
+        int pct = (int)(((uint64_t)c * 100u + 32768u) / 65536u);
+        if (pct < 5) pct = 5;
+        if (pct > 100) pct = 100;
+        backlight_set_pct(pct);
+      }
     }
     // Other server messages (IDSR, IDKL, IDGL, ...) are 16 bytes; no payload.
   }

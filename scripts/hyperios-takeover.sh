@@ -183,6 +183,8 @@ cmd_start() {
   [ -x "$STAGE/bin/hyperios-panel" ] || refuse "missing panel relay: $STAGE/bin/hyperios-panel (update the iKernel runtime package)"
   [ -d "$STAGE/image/root" ] || refuse "missing iOS image root: $STAGE/image/root"
   [ -f "$STAGE/image/manifest.json" ] || refuse "missing iOS image manifest: $STAGE/image/manifest.json"
+  _psock=$(config_get panel_socket '')
+  [ -z "$_psock" ] || refuse "takeover relay uses the TCP panel port; unset panel_socket in $STAGE/config/ikernel.conf"
   mkdir -p "$STAGE/logs" || refuse "cannot create stage logs directory"
   [ -L "$STAGE/logs" ] && refuse "stage logs directory must not be a symlink"
 
@@ -191,6 +193,7 @@ cmd_start() {
     if [ -n "$_old" ] && kill -0 "$_old" 2>/dev/null; then
       refuse "a takeover session is already active (pid $_old); Return to HyperOS first"
     fi
+    refuse "a stale takeover session marker exists; run hyperios-ctl.sh return first to restore HyperOS"
   fi
   _ik=$(tr -d ' \t\r\n' < "$STAGE/logs/session.pid" 2>/dev/null || true)
   if [ -n "$_ik" ] && [ -r "/proc/$_ik/cmdline" ] &&
