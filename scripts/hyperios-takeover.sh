@@ -189,7 +189,7 @@ boost_apply() {
   boost_save_node "$GPU_DEVFREQ/min_freq"
   boost_save_node "$CPU_POLICY0/scaling_min_freq"
   boost_save_node "$CPU_POLICY6/scaling_min_freq"
-  boost_write "$GPU_DEVFREQ/min_freq" 900000000 "gpu_min_freq"
+  boost_write "$GPU_DEVFREQ/min_freq" 1100000000 "gpu_min_freq"
   boost_write "$CPU_POLICY0/scaling_min_freq" 2400000 "cpu0_min_freq"
   boost_write "$CPU_POLICY6/scaling_min_freq" 3072000 "cpu6_min_freq"
 }
