@@ -25,6 +25,7 @@ Hyper iOS strips that down to **one phone**:
 - **OneOS + iKernel:** the OneOS-style app/stage is the handoff shell; iDroid's iKernel is the runtime inside it. There is no alternative XNU or hypervisor mode to configure.
 - **Hardware goal:** once staged, hand **display, touch, GPU, Wi-Fi, mobile data, Bluetooth, audio, camera, sensors, haptics and power** to the guest through OneiOS-compatible bridges.
 - **Runtime source:** **iDroid** (`tiann/iDroid`) is the upstream reference for iKernel (GPL-3.0); Hyper iOS takes OneiOS's stage/switch integration pattern and OneOS's app feel, and does **not** import iDroid's app, other systems or any iDroid code yet. No code is copied until a reviewed iKernel package is staged.
+- **IPSW cache:** downloading the Apple IPSW must save it in the phone's **normal shared Download folder** (`/storage/emulated/0/Download/`), not in app-private storage. Image preparation and reset must reuse that cached IPSW after verifying its size/SHA-256, so resets do not download it again. See [docs/image-preparation.md](docs/image-preparation.md).
 
 Read [docs/architecture.md](docs/architecture.md), [docs/hardware-handoff.md](docs/hardware-handoff.md) and [docs/safety.md](docs/safety.md) for the technical contract.
 
@@ -48,7 +49,7 @@ CI is path-filtered to save runner minutes: docs-only commits start no run, prof
 
 ### Not yet done (be honest)
 
-- **iOS image root:** no Apple firmware is downloaded or built yet; no IPSW, cryptex, kernelcache, dSYM or `image/root` is in this repository. Preparing `image/root` from an IPSW with iDroid's firmware tooling is the next milestone.
+- **iOS image root:** no Apple firmware is downloaded or built yet; no IPSW, cryptex, kernelcache, dSYM or `image/root` is in this repository. Preparing `image/root` from an IPSW with iDroid's firmware tooling is the next milestone; the IPSW must be cached in the normal Download folder and reused for resets ([docs/image-preparation.md](docs/image-preparation.md)).
 - **Hostlink bridges:** iDroid's iKernel talks to host processes over panel/audio/battery/Wi-Fi/Bluetooth sockets; the Android app does not yet host those relays. A staged iKernel can start and log, but a visible Home Screen is not expected without them.
 - **First boot:** SpringBoard, Metal, Wi-Fi/BT/radio bridges and the volume-chord return have **not** been validated on the Xiaomi 15.
 - **In-app launch:** the app's **Switch to iOS** remains a preflight gate; launching iKernel in the background needs an Android foreground session service. Until then, launch from Termux with `HYPERIOS_ENABLE_SWITCH=1`.

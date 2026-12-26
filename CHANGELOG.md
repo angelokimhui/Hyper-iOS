@@ -16,7 +16,7 @@ iKernel runtime staging and app actions.
 
 ### Still missing
 
-- `image/root` preparation from an iOS IPSW (`fwprep`) is not integrated.
+- `image/root` preparation from an iOS IPSW (`fwprep`) is not integrated. Requirement recorded: the IPSW is downloaded once into the phone's normal shared Download folder (`/storage/emulated/0/Download/`) and reused for image preparation/reset after size + SHA-256 verification, so resets never re-download it; see `docs/image-preparation.md`.
 - Hostlink panel/audio/battery/Wi-Fi/Bluetooth relays and an Android foreground session service are not implemented; the app's Switch remains a gate and no iKernel session has been run on the Xiaomi 15 yet.
 
 ## 0.1.0 — 2026-12-26
