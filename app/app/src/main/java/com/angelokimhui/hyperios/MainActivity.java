@@ -111,6 +111,7 @@ public class MainActivity extends Activity {
     private ScrollView iosScroll;
     private ScrollView deviceScroll;
     private ScrollView terminalScroll;
+    private ScrollView terminalOutputScroll;
     private ScrollView settingsScroll;
     private LinearLayout iosPage;
     private LinearLayout devicePage;
@@ -208,7 +209,7 @@ public class MainActivity extends Activity {
         if (!last.isEmpty()) {
             setTerminal("$ sh hyperios-ctl.sh probe\n\n" + last);
         } else {
-            setTerminal("Hyper iOS 0.2.7\n"
+            setTerminal("Hyper iOS 0.2.8\n"
                     + "Xiaomi 15 · dada · SM8750\n"
                     + "Locked bootloader / temporary root\n\n"
                     + "Nothing is running yet.\n"
@@ -776,7 +777,7 @@ public class MainActivity extends Activity {
     }
 
     private void buildIosPage(DeviceFacts f) {
-        addTabHeader(iosPage, "HYPER iOS  ·  DADA", "v0.2.7", COL_PRIMARY,
+        addTabHeader(iosPage, "HYPER iOS  ·  DADA", "v0.2.8", COL_PRIMARY,
                 "Hyper iOS", "OneOS-style handoff · iDroid iKernel");
 
         // Expressive hero: compact, tonal gradient, small artwork beside the title.
@@ -1001,21 +1002,21 @@ public class MainActivity extends Activity {
         LinearLayout card = card(COL_SURFACE);
         cardHeader(card, "Output", null, 0);
 
-        terminalScroll = new ScrollView(this);
-        terminalScroll.setBackground(rounded(COL_TERMINAL_BG, 18, COL_TERMINAL_STROKE, 1));
-        terminalScroll.setFillViewport(true);
-        terminalScroll.setVerticalScrollBarEnabled(false);
-        terminalScroll.setLayoutParams(margins(ViewGroup.LayoutParams.MATCH_PARENT, dp(360), 0, 6, 0, 0));
+        terminalOutputScroll = new ScrollView(this);
+        terminalOutputScroll.setBackground(rounded(COL_TERMINAL_BG, 18, COL_TERMINAL_STROKE, 1));
+        terminalOutputScroll.setFillViewport(true);
+        terminalOutputScroll.setVerticalScrollBarEnabled(false);
+        terminalOutputScroll.setLayoutParams(margins(ViewGroup.LayoutParams.MATCH_PARENT, dp(360), 0, 6, 0, 0));
 
         terminal = textView("", 11f, COL_TERMINAL_TEXT, FONT_MONO);
         terminal.setLineSpacing(0, 1.1f);
         terminal.setPadding(dp(14), dp(14), dp(14), dp(14));
         terminal.setTextIsSelectable(true);
-        terminalScroll.addView(terminal, new ScrollView.LayoutParams(
+        terminalOutputScroll.addView(terminal, new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        card.addView(terminalScroll);
+        card.addView(terminalOutputScroll);
 
-        setTerminal("Hyper iOS 0.2.7\n"
+        setTerminal("Hyper iOS 0.2.8\n"
                 + "Xiaomi 15 · dada · SM8750\n"
                 + "Locked bootloader / temporary root\n\n"
                 + "Nothing is running yet.\n"
@@ -1417,7 +1418,7 @@ public class MainActivity extends Activity {
             shown = "… (trimmed)\n" + shown.substring(shown.length() - 14000);
         }
         terminal.setText(shown);
-        terminalScroll.post(() -> terminalScroll.fullScroll(View.FOCUS_DOWN));
+        terminalOutputScroll.post(() -> terminalOutputScroll.fullScroll(View.FOCUS_DOWN));
     }
 
     private void setStageBadge(boolean ready) {

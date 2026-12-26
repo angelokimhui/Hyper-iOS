@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.8 — 2026-12-26
+
+### Fixed
+
+- **Blank Logs tab:** `buildTerminalPage()` reused the `terminalScroll` field for the inner log-output ScrollView, overwriting the outer Logs-tab ScrollView that `showTab()` toggles — selecting Logs hid the page instead of showing it. The inner view is now `terminalOutputScroll`; the outer Logs page renders again, and `setTerminal()` auto-scrolls the inner log. App version 0.2.8 (versionCode 10).
+
 ## 0.2.7 — 2026-12-26
 
 ### Changed
