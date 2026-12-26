@@ -2652,6 +2652,7 @@ static int run_relay(const char* stage, int port, int connect_timeout_ms) {
       kms_close(&kms);
       return 12;
     }
+    fprintf(stderr, "panel: fast panel: raw BGRA opt-in sent\n");
   }
   signal(SIGPIPE, SIG_IGN);
   signal(SIGTERM, on_signal);
@@ -2783,11 +2784,11 @@ static int run_relay(const char* stage, int port, int connect_timeout_ms) {
                 kms.fast_panel ? " fast-panel" : "");
         int fd = open(ok_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
         if (fd >= 0) { const char* m = "ok\n"; ssize_t ig = write(fd, m, 2); (void)ig; close(fd); }
-      } else if (frames % 300 == 0) {
+      } else if (frames % 120 == 0) {
         uint64_t now_ms = mono_ms();
-        double fps = (stats_ms && now_ms > stats_ms) ? 300000.0 / (double)(now_ms - stats_ms) : 0.0;
+        double fps = (stats_ms && now_ms > stats_ms) ? 120000.0 / (double)(now_ms - stats_ms) : 0.0;
         stats_ms = now_ms;
-        double d = 300.0 * 1000.0;
+        double d = 120.0 * 1000.0;
         fprintf(stderr, "panel: %llu frames shown (seq=%u%s fps=%.1f head=%.1fms acq=%.1fms read=%.1fms copy=%.1fms flip=%.1fms direct=%llu strided=%llu scaled=%llu)\n",
                 (unsigned long long)frames, c, kms.fast_panel ? " fast-panel" : "", fps,
                 (double)acc_head_us / d, (double)acc_acq_us / d, (double)acc_read_us / d,

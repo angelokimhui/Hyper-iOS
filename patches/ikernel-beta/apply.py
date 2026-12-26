@@ -53,6 +53,7 @@ def main() -> int:
         "      client->raw_bgra = w[0] != 0;\n"
         "      pthread_cond_broadcast(&g_cond);\n"
         "      pthread_mutex_unlock(&g_lock);\n"
+        "      fprintf(stderr, \"panel link: raw BGRA8 frames %s\\n\", w[0] ? \"enabled\" : \"disabled\");\n"
         "      continue;\n"
         "    } else if (magic == kCursorOptInMagic) {\n",
         "IDPF handler",
