@@ -305,6 +305,24 @@ check_contains "init-image verify reports verified" "ipsw_verified=yes" "$out"
 check_contains "init-image verify reports sha" "ipsw_sha256=$FAKE_SHA" "$out"
 check_eq "verify-only writes no image root" "absent" "$(if [ -e "$IMG_STAGE/image/root" ]; then echo present; else echo absent; fi)"
 
+# Quick status check (size only, no hashing / no writes).
+out=$(HYPERIOS_ALLOW_NONROOT=1 HYPERIOS_STAGE="$IMG_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 \
+  HYPERIOS_IPSW_EXPECTED_SIZE="$FAKE_SIZE" HYPERIOS_IPSW_EXPECTED_SHA256="$FAKE_SHA" \
+  sh "$ROOT/scripts/hyperios-ctl.sh" init-image --ipsw "$FAKE_IPSW" --status-only 2>&1); rc=$?
+check_eq "init-image status-only finds cached IPSW" "0" "$rc"
+check_contains "status-only reports present" "ipsw_present=yes" "$out"
+check_contains "status-only reports size match" "ipsw_size_match=yes" "$out"
+out=$(HYPERIOS_ALLOW_NONROOT=1 HYPERIOS_STAGE="$IMG_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 \
+  HYPERIOS_IPSW_EXPECTED_SIZE="$FAKE_SIZE" HYPERIOS_IPSW_EXPECTED_SHA256="$FAKE_SHA" \
+  sh "$ROOT/scripts/hyperios-ctl.sh" init-image --ipsw "$TMP/no-such.ipsw" --status-only 2>&1); rc=$?
+check_eq "status-only reports missing IPSW" "3" "$rc"
+check_contains "status-only missing marker" "ipsw_present=no" "$out"
+out=$(HYPERIOS_ALLOW_NONROOT=1 HYPERIOS_STAGE="$IMG_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 \
+  HYPERIOS_IPSW_EXPECTED_SIZE=1 HYPERIOS_IPSW_EXPECTED_SHA256="$FAKE_SHA" \
+  sh "$ROOT/scripts/hyperios-ctl.sh" init-image --ipsw "$FAKE_IPSW" --status-only 2>&1); rc=$?
+check_eq "status-only reports wrong size" "3" "$rc"
+check_contains "status-only wrong-size marker" "ipsw_size_match=no" "$out"
+
 # Wrong size / wrong hash are refused.
 out=$(HYPERIOS_ALLOW_NONROOT=1 HYPERIOS_STAGE="$IMG_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 \
   HYPERIOS_IPSW_EXPECTED_SIZE=1 HYPERIOS_IPSW_EXPECTED_SHA256="$FAKE_SHA" \

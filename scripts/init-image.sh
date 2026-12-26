@@ -33,6 +33,7 @@ IPSW=""
 FWPREP=""
 RESET=0
 VERIFY_ONLY=0
+STATUS_ONLY=0
 
 say() { printf '%s\n' "$*"; }
 refuse() { printf 'init-image: refused: %s\n' "$*" >&2; exit 2; }
@@ -47,6 +48,7 @@ usage: init-image.sh [--stage DIR] [--ipsw PATH] [--fwprep PATH] [--reset] [--ve
   --fwprep PATH   fwprep binary (default: \$STAGE/runtime/bin/fwprep)
   --reset         Rebuild image/root even if an installation already exists
   --verify-only   Only verify the cached IPSW size + SHA-256 (no writes)
+  --status-only   Quick read-only check that the IPSW exists with the expected size (no hash)
   --help          Show this help
 
 The IPSW stays in Downloads and is reused on resets; only \$STAGE/image is written.
@@ -90,6 +92,10 @@ while [ "$#" -gt 0 ]; do
       VERIFY_ONLY=1
       shift
       ;;
+    --status-only)
+      STATUS_ONLY=1
+      shift
+      ;;
     --help|-h)
       usage
       exit 0
@@ -124,13 +130,31 @@ case "$STAGE" in
 esac
 [ -L "$STAGE" ] && refuse "stage must not be a symlink: $STAGE"
 
-if [ "$VERIFY_ONLY" != "1" ] && [ "$(id -u 2>/dev/null || echo 1)" != "0" ] && [ "${HYPERIOS_ALLOW_NONROOT:-0}" != "1" ]; then
-  refuse "init-image requires root (temporary root is enough; --verify-only may run read-only)"
+if [ "$VERIFY_ONLY" != "1" ] && [ "$STATUS_ONLY" != "1" ] && [ "$(id -u 2>/dev/null || echo 1)" != "0" ] && [ "${HYPERIOS_ALLOW_NONROOT:-0}" != "1" ]; then
+  refuse "init-image requires root (temporary root is enough; --verify-only/--status-only may run read-only)"
 fi
 
 # --- IPSW cache verification ----------------------------------------------
 if [ -z "$IPSW" ]; then
   IPSW="${HYPERIOS_IPSW:-$DEFAULT_IPSW}"
+fi
+if [ "$STATUS_ONLY" = "1" ]; then
+  if [ ! -f "$IPSW" ] || [ ! -r "$IPSW" ]; then
+    say "ipsw_present=no"
+    say "ipsw_path=$IPSW"
+    exit 3
+  fi
+  _status_size=$(wc -c < "$IPSW" 2>/dev/null | tr -d ' \t\r\n')
+  say "ipsw_present=yes"
+  say "ipsw_path=$IPSW"
+  say "ipsw_size=${_status_size:-unknown}"
+  say "ipsw_expected_size=$EXPECTED_SIZE"
+  if [ "$_status_size" = "$EXPECTED_SIZE" ]; then
+    say "ipsw_size_match=yes"
+    exit 0
+  fi
+  say "ipsw_size_match=no"
+  exit 3
 fi
 [ -f "$IPSW" ] || refuse "IPSW not found: $IPSW (download it into Downloads first)"
 [ -r "$IPSW" ] || refuse "IPSW not readable: $IPSW"

@@ -178,6 +178,8 @@ public class MainActivity extends Activity {
     private long lastPollBytes;
     private long lastPollTime;
     private double ipswSpeed;
+    private boolean ipswRootProbeInFlight;
+    private int ipswRootProbeToken;
 
     private static final class NavItem {
         final FrameLayout pill;
@@ -209,7 +211,7 @@ public class MainActivity extends Activity {
         if (!last.isEmpty()) {
             setTerminal("$ sh hyperios-ctl.sh probe\n\n" + last);
         } else {
-            setTerminal("Hyper iOS 0.2.8\n"
+            setTerminal("Hyper iOS 0.2.9\n"
                     + "Xiaomi 15 · dada · SM8750\n"
                     + "Locked bootloader / temporary root\n\n"
                     + "Nothing is running yet.\n"
@@ -777,7 +779,7 @@ public class MainActivity extends Activity {
     }
 
     private void buildIosPage(DeviceFacts f) {
-        addTabHeader(iosPage, "HYPER iOS  ·  DADA", "v0.2.8", COL_PRIMARY,
+        addTabHeader(iosPage, "HYPER iOS  ·  DADA", "v0.2.9", COL_PRIMARY,
                 "Hyper iOS", "OneOS-style handoff · iDroid iKernel");
 
         // Expressive hero: compact, tonal gradient, small artwork beside the title.
@@ -888,9 +890,10 @@ public class MainActivity extends Activity {
         ipswRow.addView(ipswSecondary);
         ipsw.addView(ipswRow);
 
-        cardDivider(ipsw);
+        // Spacing only (no divider): a full-width line directly under the pill buttons
+        // read like an offset underline for the left button.
         TextView installLabel = textView("Installation", 12f, COL_ON_SURFACE_VARIANT, FONT);
-        installLabel.setLayoutParams(margins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 12, 0, 0));
+        installLabel.setLayoutParams(margins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 18, 0, 0));
         ipsw.addView(installLabel);
         TextView installHint = textView(
                 "Build image/root from the cached IPSW with iDroid fwprep. Run once before Switch; Reset rebuilds it.",
@@ -1016,7 +1019,7 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         card.addView(terminalOutputScroll);
 
-        setTerminal("Hyper iOS 0.2.8\n"
+        setTerminal("Hyper iOS 0.2.9\n"
                 + "Xiaomi 15 · dada · SM8750\n"
                 + "Locked bootloader / temporary root\n\n"
                 + "Nothing is running yet.\n"
@@ -1542,6 +1545,16 @@ public class MainActivity extends Activity {
                 ipswSecondary.setEnabled(true);
                 ipswSecondary.setAlpha(1f);
                 break;
+            case "cached_root":
+                ipswStatus.setTextColor(COL_GREEN);
+                hideIpswProgress();
+                ipswButton.setText("IPSW in Downloads");
+                ipswButton.setEnabled(false);
+                ipswButton.setAlpha(0.55f);
+                ipswSecondary.setText("Open Downloads");
+                ipswSecondary.setEnabled(true);
+                ipswSecondary.setAlpha(1f);
+                break;
             case "incomplete":
             case "invalid":
             case "error":
@@ -1630,11 +1643,9 @@ public class MainActivity extends Activity {
 
         IpswManager.Cached cached = IpswManager.findCached(this);
         if (cached == null) {
-            ipswUri = null;
-            ipswState = "none";
-            ipswMessage = "Not in Downloads yet. " + IpswManager.humanBytes(IpswManager.SIZE_BYTES)
-                    + " · saved to your normal Download folder and reused on reset.";
-            updateIpswUi();
+            // MediaStore.Downloads may not expose a file created by another app/DownloadManager
+            // to this app; fall back to a root size check of the shared Download path.
+            probeIpswViaRoot();
             return;
         }
         ipswUri = cached.uri;
@@ -1658,6 +1669,43 @@ public class MainActivity extends Activity {
             return;
         }
         startIpswVerify(cached.uri);
+    }
+
+    private void probeIpswViaRoot() {
+        if (ipswRootProbeInFlight || destroyed) {
+            return;
+        }
+        ipswRootProbeInFlight = true;
+        final int token = ++ipswRootProbeToken;
+        ipswState = "checking";
+        ipswMessage = "Checking the cached IPSW in Downloads…";
+        updateIpswUi();
+        io.execute(() -> {
+            RootShell.Result result = ScriptStore.runScript(this, "init-image --status-only", true, 15);
+            ui.post(() -> {
+                ipswRootProbeInFlight = false;
+                if (destroyed || token != ipswRootProbeToken) {
+                    return;
+                }
+                if (!"checking".equals(ipswState) && !"none".equals(ipswState)) {
+                    return;
+                }
+                boolean present = !result.timedOut && result.exitCode == 0
+                        && result.output.contains("ipsw_present=yes")
+                        && result.output.contains("ipsw_size_match=yes");
+                if (present) {
+                    ipswUri = null;
+                    ipswState = "cached_root";
+                    ipswMessage = "Cached in Downloads · size matches · Initialize iOS verifies SHA-256 before use";
+                } else {
+                    ipswUri = null;
+                    ipswState = "none";
+                    ipswMessage = "Not in Downloads yet. " + IpswManager.humanBytes(IpswManager.SIZE_BYTES)
+                            + " · saved to your normal Download folder and reused on reset.";
+                }
+                updateIpswUi();
+            });
+        });
     }
 
     private void startIpswVerify(Uri uri) {
