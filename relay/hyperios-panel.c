@@ -1609,7 +1609,7 @@ static int kms_modeset(Kms* k) {
     if (!kms_create_fb(k, &k->fb[fi], (uint32_t)k->fb_w, (uint32_t)k->fb_h, k->fb_format)) return 0;
   }
   if (k->fast_panel) {
-    fprintf(stderr, "panel: fast panel buffers %dx%d fmt=ABGR8888 x%d pitch=%u (SDE hardware scaler)\n",
+    fprintf(stderr, "panel: fast panel buffers %dx%d fmt=XRGB8888 raw-BGRA x%d pitch=%u (SDE hardware scaler)\n",
             k->fb_w, k->fb_h, k->fb_count, k->fb[0].pitch);
   }
   struct drm_mode_create_blob cb;
@@ -2640,11 +2640,12 @@ static int run_relay(const char* stage, int port, int connect_timeout_ms) {
   }
   fprintf(stderr, "panel: connected to iKernel panel link\n");
   if (kms.fast_panel) {
-    uint8_t raw_req[16];
+    // Panel link input records are 20 bytes; send the full record so PanelReader does not
+    // desynchronize against the next touch/key packet.
+    uint8_t raw_req[20];
+    memset(raw_req, 0, sizeof raw_req);
     wr32(raw_req, PL_MAGIC_RAW);
     wr32(raw_req + 4, 1);
-    wr32(raw_req + 8, 0);
-    wr32(raw_req + 12, 0);
     if (!write_all(sock, raw_req, sizeof raw_req)) {
       fprintf(stderr, "panel: fast panel: cannot request raw BGRA frames\n");
       close(sock);
