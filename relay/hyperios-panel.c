@@ -2681,6 +2681,8 @@ static int run_relay(const char* stage, int port, int connect_timeout_ms) {
   uint64_t stats_ms = 0, first_ms = 0;
   uint64_t fast_direct = 0, fast_strided = 0, fast_scaled = 0;
   uint64_t acc_head_us = 0, acc_acq_us = 0, acc_read_us = 0, acc_copy_us = 0, acc_flip_us = 0;
+  int last_power_report = -1;
+  uint32_t last_brightness_c = 0;
   int rc = 0;
 
   while (!g_stop) {
@@ -2831,24 +2833,34 @@ static int run_relay(const char* stage, int port, int connect_timeout_ms) {
       // otherwise 1..65537 => slider 0..65536). HyperOS/Android map its brightness slider
       // through a roughly 1.8-2.0 gamma curve to backlight; use slider^2 mapped to sysfs and
       // keep a small minimum matching HyperOS (~7-8/8191) instead of the old 5% floor.
+      if ((int)a != last_power_report) {
+        fprintf(stderr, "panel: power %s (refresh=%u slider=%u)\n", a ? "on" : "off", b, c);
+        last_power_report = a ? 1 : 0;
+      }
+      if (c != 0) last_brightness_c = c;
       if (a == 0) {
         backlight_set_pct(0);
-      } else if (c != 0) {
-        uint32_t s = c - 1u;
-        if (s > 65536u) s = 65536u;
-        if (g_backlight_max) {
-          uint64_t v = ((uint64_t)g_backlight_max * (uint64_t)s * (uint64_t)s + (1ULL << 31)) >> 32;
-          if (v < 8) v = 8;
-          if (v > (uint64_t)g_backlight_max) v = (uint64_t)g_backlight_max;
-          char path[320], buf[32];
-          snprintf(path, sizeof path, "%s/brightness", g_backlight_dir);
-          int fd = open(path, O_WRONLY | O_CLOEXEC);
-          if (fd >= 0) {
-            int n = snprintf(buf, sizeof buf, "%llu\n", (unsigned long long)v);
-            ssize_t ig = write(fd, buf, (size_t)n);
-            (void)ig;
-            close(fd);
+      } else {
+        uint32_t use_c = c != 0 ? c : last_brightness_c;
+        if (use_c != 0) {
+          uint32_t s = use_c - 1u;
+          if (s > 65536u) s = 65536u;
+          if (g_backlight_max) {
+            uint64_t v = ((uint64_t)g_backlight_max * (uint64_t)s * (uint64_t)s + (1ULL << 31)) >> 32;
+            if (v < 8) v = 8;
+            if (v > (uint64_t)g_backlight_max) v = (uint64_t)g_backlight_max;
+            char path[320], buf[32];
+            snprintf(path, sizeof path, "%s/brightness", g_backlight_dir);
+            int fd = open(path, O_WRONLY | O_CLOEXEC);
+            if (fd >= 0) {
+              int n = snprintf(buf, sizeof buf, "%llu\n", (unsigned long long)v);
+              ssize_t ig = write(fd, buf, (size_t)n);
+              (void)ig;
+              close(fd);
+            }
           }
+        } else {
+          backlight_set_pct(30);
         }
       }
     }
