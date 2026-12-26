@@ -1122,9 +1122,9 @@ public class MainActivity extends Activity {
         addSettingField(runtime, "Log mask", "log", "trap,missing,load,vm,path");
         addSettingField(runtime, "Guest program", "guest_program", "/sbin/launchd");
         addSettingSegment(runtime, "Session mode",
-                "Hosted keeps HyperOS running in an in-app view. Takeover pauses HyperOS UI/services, presents iKernel directly via KMS + evdev and returns on Volume Up + Volume Down (or reboot).");
+                "Takeover (default) pauses HyperOS UI/services, presents iKernel directly via KMS + evdev + demura HFC and returns on Volume Up + Volume Down (or reboot). Hosted keeps HyperOS running in an in-app view.");
         segTakeover = makeSegmented(new String[]{"Hosted", "Takeover"},
-                new String[]{"0", "1"}, "0", null);
+                new String[]{"0", "1"}, "1", null);
         addSegmentedRow(runtime, segTakeover);
         settingsPage.addView(runtime);
 
@@ -1220,8 +1220,8 @@ public class MainActivity extends Activity {
                     hc = "1";
                 }
                 String tk = values.get("takeover");
-                if (!"1".equals(tk)) {
-                    tk = "0";
+                if (!"0".equals(tk)) {
+                    tk = "1";
                 }
                 if (segDynamicIsland != null) {
                     selectSegmented(segDynamicIsland, di, null);

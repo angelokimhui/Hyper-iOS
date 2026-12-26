@@ -277,8 +277,8 @@ out=$(HYPERIOS_STAGE="$CFG_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$CTL" config
 check_eq "config-get defaults succeeds" "0" "$rc"
 check_contains "config-get marks defaults" "source=defaults" "$out"
 check_contains "config-get has display default" "phone_display=1170x2604@3" "$out"
-check_contains "config-get has takeover default hosted" "takeover=0" "$out"
-out=$(HYPERIOS_STAGE="$CFG_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$CTL" config-set phone_display=1200x2670@2 dynamic_island=always home_cores=0 takeover=1 gpu="$CFG_STAGE/logs/gpu.sock" 2>&1); rc=$?
+check_contains "config-get has takeover default enabled" "takeover=1" "$out"
+out=$(HYPERIOS_STAGE="$CFG_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$CTL" config-set phone_display=1200x2670@2 dynamic_island=always home_cores=0 takeover=0 gpu="$CFG_STAGE/logs/gpu.sock" 2>&1); rc=$?
 check_eq "config-set succeeds" "0" "$rc"
 check_contains "config-set reports update" "config=updated" "$out"
 out=$(HYPERIOS_STAGE="$CFG_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$CTL" config-get 2>&1); rc=$?
@@ -286,7 +286,7 @@ check_contains "config-get marks file" "source=file" "$out"
 check_contains "config-set persisted display" "phone_display=1200x2670@2" "$out"
 check_contains "config-set persisted dynamic_island" "dynamic_island=always" "$out"
 check_contains "config-set persisted home_cores" "home_cores=0" "$out"
-check_contains "config-set persisted takeover" "takeover=1" "$out"
+check_contains "config-set persisted takeover" "takeover=0" "$out"
 check_eq "config-set writes only stage config" "yes" "$(if [ -f "$CFG_STAGE/config/ikernel.conf" ]; then echo yes; else echo no; fi)"
 out=$(HYPERIOS_STAGE="$CFG_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$CTL" config-set bad_key=1 2>&1); rc=$?
 check_eq "config-set refuses unknown key" "2" "$rc"

@@ -274,9 +274,10 @@ touch_rotate=0
 home_cores=1
 root=image/root
 guest_program=/sbin/launchd
-# takeover=1 stops HyperOS UI/framework temporarily and presents iKernel directly via
-# the root panel relay (recommended once validated); 0 keeps the hosted in-app view.
-takeover=0
+# takeover=1 (default) stops HyperOS UI/framework temporarily and presents iKernel
+# directly via the root panel relay (KMS + evdev + demura HFC); 0 keeps the legacy
+# hosted in-app view with HyperOS still running.
+takeover=1
 # Optional hostlink bridges (uncomment when a relay is staged):
 # panel_port=27042
 # panel_socket=$STAGE/logs/panel.sock

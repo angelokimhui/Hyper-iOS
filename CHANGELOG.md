@@ -11,7 +11,8 @@
 - **Guest process cleanup:** iKernel forks ~250 guest processes without `exec`; its root `SIGTERM` left them orphaned after Return. Both `hyperios-takeover.sh return` and hosted `hyperios-ctl.sh return` now also find every process whose `/proc/<pid>/exe` is `$STAGE/runtime/bin/ikernel` and stop them (TERM then KILL). The on-device test leftovers were cleaned and the supervisor logs the stopped tree.
 - **Harmless log warning:** missing `logs/session.pid` no longer prints a shell redirection error during takeover start/stop.
 - **Backlight restore:** relay drives `/sys/class/backlight/panel0-backlight/brightness` from `IDPW` (with the gamma-2.0 mapping above), and uses `/sys/class/backlight/panel0-backlight` max 8191.
-- App version 0.5.1 (versionCode 16). First live takeover test confirmed first frame, touch forwarding, Volume Up+Down return and clean HyperOS service restart; see docs/hardware-handoff.md §5.
+- **Validated on-device + default takeover:** four takeover test cycles on the test Xiaomi 15 confirmed the atomic KMS modeset, aspect-matched iOS Home Screen, touch/keys, deduplicated guest shutdown (**0** leftover `/proc/*/exe` iKernel processes), Volume Up+Down return and HyperOS restore in ~2–8 s. The final test (HFC planes `153`/`178` + `calib=yes hfc=yes` + gamma brightness) was confirmed visually: geometry, OLED demura/burn-in compensation and low-end brightness all match HyperOS. Since takeover is now validated, **`takeover=1` is the default** in `hyperios-ctl`/`hyperios-launch`/`install-runtime` defaults and the app's Session mode (fresh/absent config); `takeover=0` (Hosted) remains available as the in-app fallback. Runtime release `runtime-ikernel-v0.12.0` was rebuilt with the fixed relay (`panel_sha256=31ee2409…f480`).
+- App version 0.5.1 (versionCode 16); see docs/hardware-handoff.md §5 for the validated takeover flow.
 
 ## 0.5.0 — 2026-12-26
 

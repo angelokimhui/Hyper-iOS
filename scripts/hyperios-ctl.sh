@@ -213,7 +213,7 @@ touch_rotate=0
 home_cores=1
 root=image/root
 guest_program=/sbin/launchd
-takeover=0
+takeover=1
 EOF
 }
 
@@ -308,7 +308,7 @@ cmd_switch() {
   assert_safe_path "$STAGE/bin/hyperios-launch" || return 2
   [ -x "$STAGE/bin/hyperios-launch" ] || { say "switch=refused (launcher is not executable)"; return 3; }
   _takeover=$(sed -n 's/^takeover=//p' "$STAGE/config/ikernel.conf" 2>/dev/null | tail -n 1)
-  case "${_takeover:-0}" in
+  case "${_takeover:-1}" in
     0)
       say "switch=starting iKernel runtime from $STAGE (hosted mode; no system writes)"
       exec "$STAGE/bin/hyperios-launch" --stage "$STAGE"
