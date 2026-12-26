@@ -614,6 +614,9 @@ cmd_run() {
         if renice -n -5 -p "$GPU_PID" 2>/dev/null; then
           log "boost: GPU host nice=-5"
         fi
+        if taskset -p c0 "$GPU_PID" 2>/dev/null; then
+          log "boost: GPU host affinity=c0 (prime cores 6-7)"
+        fi
       else
         log "warning: GPU host did not start; continuing with software rendering"
         if [ -n "$GPU_PID" ]; then
