@@ -203,7 +203,7 @@ check_contains "launcher command has ikernel" "runtime/bin/ikernel" "$out"
 check_contains "launcher command has root flag" "--root" "$out"
 check_contains "launcher command has stage root" "$RT_STAGE/image/root" "$out"
 check_contains "launcher command has display flag" "--phone-display" "$out"
-check_contains "launcher command has display" "1170x2532@3" "$out"
+check_contains "launcher command has display" "1170x2604@3" "$out"
 check_contains "launcher command has launchd" "/sbin/launchd" "$out"
 printf 'takeover=1\n' >> "$RT_STAGE/config/ikernel.conf"
 out=$(HYPERIOS_STAGE="$RT_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$RT_STAGE/bin/hyperios-launch" --stage "$RT_STAGE" --print 2>&1); rc=$?
@@ -276,7 +276,7 @@ CFG_STAGE="$TMP/stage-config"
 out=$(HYPERIOS_STAGE="$CFG_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$CTL" config-get 2>&1); rc=$?
 check_eq "config-get defaults succeeds" "0" "$rc"
 check_contains "config-get marks defaults" "source=defaults" "$out"
-check_contains "config-get has display default" "phone_display=1170x2532@3" "$out"
+check_contains "config-get has display default" "phone_display=1170x2604@3" "$out"
 check_contains "config-get has takeover default hosted" "takeover=0" "$out"
 out=$(HYPERIOS_STAGE="$CFG_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$CTL" config-set phone_display=1200x2670@2 dynamic_island=always home_cores=0 takeover=1 gpu="$CFG_STAGE/logs/gpu.sock" 2>&1); rc=$?
 check_eq "config-set succeeds" "0" "$rc"

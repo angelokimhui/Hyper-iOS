@@ -59,7 +59,7 @@ Runtime settings (`config/ikernel.conf`) can be edited in the app's **Settings**
 
 ```
 runtime/bin/ikernel --root $STAGE/image/root \
-  --phone-display 1170x2532@3 --panel 1200x2670@520 --refresh 120 \
+  --phone-display 1170x2604@3 --panel 1200x2670@520 --refresh 120 \
   --dynamic-island activities --touch-rotate 0 --home-cores \
   [--log <mask>] [--panel-port N] [--panel-socket PATH] [--audio-socket PATH] \
   [--gpu SOCKET] [--bluetooth-socket PATH] [--wifi-socket PATH] \

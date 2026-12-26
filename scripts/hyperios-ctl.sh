@@ -1,5 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
+# shellcheck disable=SC2046,SC2086
 # Hyper iOS control script: read-only preflight, probe, stage directories and a
 # guarded switch hook. It never flashes, remounts or writes a system partition.
 #
@@ -204,7 +205,7 @@ cmd_install_runtime() {
 config_defaults() {
   cat <<EOF
 # Hyper iOS iKernel config defaults (hyperios-ctl $VERSION).
-phone_display=1170x2532@3
+phone_display=1170x2604@3
 panel=1200x2670@520
 refresh=120
 dynamic_island=activities
@@ -354,7 +355,22 @@ cmd_return() {
     *) refuse "pid $_pid does not look like a Hyper iOS iKernel session process" ;;
   esac
   kill -TERM "$_pid" 2>/dev/null || { say "return=failed (could not signal pid $_pid)"; return 3; }
-  say "return=terminated (SIGTERM sent to pid $_pid; runtime must also restore HyperOS display/input)"
+  # iKernel forks guest processes without exec; they keep this stage's iKernel path as
+  # /proc/pid/exe and can outlive the parent. Stop them too so nothing is left running.
+  _i=0
+  while [ "$_i" -lt 20 ] && kill -0 "$_pid" 2>/dev/null; do
+    sleep 0.1
+    _i=$((_i + 1))
+  done
+  _target="$STAGE/runtime/bin/ikernel"
+  _left=$(ls -l /proc/[0-9]*/exe 2>/dev/null |
+    awk -v target="$_target" '$NF == target { split($(NF-2), a, "/"); print a[3] }')
+  if [ -n "$_left" ]; then
+    for _p in $_left; do kill -TERM "$_p" 2>/dev/null || true; done
+    sleep 0.5
+    for _p in $_left; do kill -KILL "$_p" 2>/dev/null || true; done
+  fi
+  say "return=terminated (SIGTERM sent to pid $_pid; any remaining guest helpers of this stage were stopped)"
   return 0
 }
 

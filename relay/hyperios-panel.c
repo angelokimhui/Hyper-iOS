@@ -79,7 +79,9 @@
 #define DRM_PLANE_TYPE_PRIMARY 1
 #define DRM_PLANE_TYPE_CURSOR 2
 #define DRM_MODE_PROP_RANGE (1 << 1)
+#define DRM_MODE_PROP_IMMUTABLE (1 << 2)
 #define DRM_MODE_PROP_ENUM (1 << 3)
+#define DRM_MODE_PROP_BLOB (1 << 4)
 #define DRM_MODE_PROP_BITMASK (1 << 5)
 #define DRM_MODE_ATOMIC_TEST_ONLY 0x0100
 #define DRM_MODE_ATOMIC_NONBLOCK 0x0200
@@ -194,8 +196,15 @@ static uint64_t mono_ms(void) {
 typedef struct {
   uint32_t id;
   uint64_t val;
+  uint32_t flags;
   char name[64];
 } DProp;
+
+typedef struct {
+  uint32_t id;
+  uint64_t val;
+  char name[64];
+} SavedProp;
 
 typedef struct {
   uint32_t id, crtc_id, fb_id, possible_crtcs;
@@ -229,6 +238,8 @@ typedef struct {
   uint32_t conn_crtc_prop, conn_ft_prop;
   uint64_t conn_ft_val;
   uint32_t crtc_active_prop, crtc_mode_prop;
+  SavedProp saved_cp[32];
+  int nsaved_cp;
   Plane planes[64];
   int nplanes;
   Plane* left;
@@ -268,6 +279,7 @@ static int get_obj_props(int fd, uint32_t obj, uint32_t type, DProp* out, int ma
     if (xioctl(fd, DRM_IOCTL_MODE_GETPROPERTY, &gp) < 0) continue;
     out[o].id = ids[i];
     out[o].val = vals[i];
+    out[o].flags = gp.flags;
     snprintf(out[o].name, sizeof out[o].name, "%.*s", (int)sizeof gp.name, gp.name);
     o++;
   }
@@ -347,6 +359,165 @@ static int read_blob_text(int fd, uint32_t blob_id, char* out, int outsz) {
   out[o] = 0;
   free(buf);
   return o;
+}
+
+static int is_calib_prop(const char* name) {
+  if (!strncmp(name, "SDE_DEMURA_", 11)) {
+    return strcmp(name, "SDE_DEMURA_BOOT_PLANE_V1") != 0;
+  }
+  if (!strncmp(name, "SDE_DSPP_", 9)) {
+    return !strstr(name, "LTM") && !strstr(name, "HIST") && !strstr(name, "RC_MASK");
+  }
+  if (!strncmp(name, "SDE_SPR_", 8)) {
+    return strcmp(name, "SDE_SPR_UDC_CFG_V2") != 0;
+  }
+  return 0;
+}
+
+// Saved calibration entries (opaque DRM property blobs + range values) captured from the
+// live HyperOS CRTC before its display services stop, then re-applied by the relay.
+typedef struct {
+  char name[64];
+  int is_blob;
+  uint32_t len;
+  uint8_t* data;
+  uint64_t u64;
+} CalibEntry;
+
+typedef struct {
+  CalibEntry entries[32];
+  int count;
+} CalibSet;
+
+static CalibSet g_calib;
+
+static int read_blob_bytes(int fd, uint32_t blob_id, uint8_t** out, uint32_t* out_len) {
+  *out = NULL;
+  *out_len = 0;
+  if (!blob_id) return 0;
+  struct drm_mode_get_blob gb;
+  memset(&gb, 0, sizeof gb);
+  gb.blob_id = blob_id;
+  if (xioctl(fd, DRM_IOCTL_MODE_GETPROPBLOB, &gb) < 0 || gb.length == 0 || gb.length > 65535) return 0;
+  uint8_t* buf = malloc(gb.length);
+  if (!buf) return 0;
+  struct drm_mode_get_blob gb2;
+  memset(&gb2, 0, sizeof gb2);
+  gb2.blob_id = blob_id;
+  gb2.length = gb.length;
+  gb2.data = (uintptr_t)buf;
+  if (xioctl(fd, DRM_IOCTL_MODE_GETPROPBLOB, &gb2) < 0) {
+    free(buf);
+    return 0;
+  }
+  *out = buf;
+  *out_len = gb2.length;
+  return 1;
+}
+
+static void calib_free(void) {
+  for (int i = 0; i < g_calib.count; i++) free(g_calib.entries[i].data);
+  memset(&g_calib, 0, sizeof g_calib);
+}
+
+static void put_le32(uint8_t* p, uint32_t v) {
+  p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24);
+}
+static uint32_t get_le32(const uint8_t* p) {
+  return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+static void put_le64(uint8_t* p, uint64_t v) {
+  put_le32(p, (uint32_t)v);
+  put_le32(p + 4, (uint32_t)(v >> 32));
+}
+static uint64_t get_le64(const uint8_t* p) {
+  return (uint64_t)get_le32(p) | ((uint64_t)get_le32(p + 4) << 32);
+}
+
+static int write_all_fd(int fd, const void* buf, size_t len) {
+  const uint8_t* p = buf;
+  size_t done = 0;
+  while (done < len) {
+    ssize_t w = write(fd, p + done, len - done);
+    if (w < 0) {
+      if (errno == EINTR) continue;
+      return 0;
+    }
+    done += (size_t)w;
+  }
+  return 1;
+}
+
+static int read_file_all(const char* path, uint8_t** out, size_t* out_len) {
+  *out = NULL;
+  *out_len = 0;
+  int fd = open(path, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return 0;
+  struct stat st;
+  if (fstat(fd, &st) < 0 || st.st_size <= 0 || st.st_size > 1024 * 1024) {
+    close(fd);
+    return 0;
+  }
+  size_t len = (size_t)st.st_size;
+  uint8_t* buf = malloc(len);
+  if (!buf) { close(fd); return 0; }
+  size_t got = 0;
+  while (got < len) {
+    ssize_t r = read(fd, buf + got, len - got);
+    if (r < 0) {
+      if (errno == EINTR) continue;
+      free(buf); close(fd); return 0;
+    }
+    if (r == 0) break;
+    got += (size_t)r;
+  }
+  close(fd);
+  if (got != len) { free(buf); return 0; }
+  *out = buf;
+  *out_len = len;
+  return 1;
+}
+
+static int calib_load(const char* path) {
+  calib_free();
+  uint8_t* buf = NULL;
+  size_t len = 0;
+  if (!read_file_all(path, &buf, &len)) return 0;
+  if (len < 12 || memcmp(buf, "HCAL", 4) != 0 || get_le32(buf + 4) != 1) {
+    free(buf);
+    return 0;
+  }
+  uint32_t count = get_le32(buf + 8);
+  size_t off = 12;
+  int loaded = 0;
+  for (uint32_t i = 0; i < count && loaded < 32; i++) {
+    if (off + 4 > len) break;
+    uint32_t nlen = get_le32(buf + off); off += 4;
+    if (nlen == 0 || nlen >= sizeof g_calib.entries[0].name || off + nlen + 8 > len) break;
+    CalibEntry* e = &g_calib.entries[loaded];
+    memset(e, 0, sizeof *e);
+    memcpy(e->name, buf + off, nlen);
+    e->name[nlen] = 0;
+    off += nlen;
+    e->is_blob = (int)get_le32(buf + off); off += 4;
+    uint32_t dlen = get_le32(buf + off); off += 4;
+    if (off + dlen > len) break;
+    if (e->is_blob) {
+      if (dlen == 0 || dlen > 65535) break;
+      e->data = malloc(dlen);
+      if (!e->data) break;
+      memcpy(e->data, buf + off, dlen);
+      e->len = dlen;
+    } else {
+      if (dlen != 8) break;
+      e->u64 = get_le64(buf + off);
+    }
+    off += dlen;
+    loaded++;
+  }
+  g_calib.count = loaded;
+  free(buf);
+  return loaded;
 }
 
 static int caps_key_int(const char* caps, const char* key, int* out) {
@@ -541,6 +712,51 @@ static int kms_open(Kms* k) {
     }
   }
 
+  // Preserve the panel's factory calibration blocks (demura/IGC/GC/gamut/SPR) that the
+  // HyperOS composer/display-feature pipeline leaves attached to this CRTC. A bare
+  // reset + mode set does not re-apply them, which shows up as visible OLED mura/burn-in
+  // and uncalibrated colour. Re-setting the same property values in the activation commit
+  // makes SDE mark them dirty and load the LUTs again.
+  k->nsaved_cp = 0;
+  if (g_calib.count > 0) {
+    // Prefer the calibration snapshot captured before HyperOS's display services stopped.
+    for (int i = 0; i < g_calib.count && k->nsaved_cp < 32; i++) {
+      CalibEntry* e = &g_calib.entries[i];
+      DProp* rp = prop_find(k->rprops, k->nrp, e->name);
+      if (!rp || (rp->flags & DRM_MODE_PROP_IMMUTABLE)) {
+        fprintf(stderr, "panel: calib prop %s not found on CRTC; skipped\n", e->name);
+        continue;
+      }
+      uint64_t val = e->u64;
+      if (e->is_blob) {
+        struct drm_mode_create_blob cb;
+        memset(&cb, 0, sizeof cb);
+        cb.data = (uintptr_t)e->data;
+        cb.length = e->len;
+        if (xioctl(k->fd, DRM_IOCTL_MODE_CREATEPROPBLOB, &cb) < 0 || !cb.blob_id) {
+          fprintf(stderr, "panel: calib blob %s (%u bytes) create failed: %s\n", e->name, e->len, strerror(errno));
+          continue;
+        }
+        val = cb.blob_id;
+      }
+      k->saved_cp[k->nsaved_cp].id = rp->id;
+      k->saved_cp[k->nsaved_cp].val = val;
+      snprintf(k->saved_cp[k->nsaved_cp].name, sizeof k->saved_cp[k->nsaved_cp].name, "%.63s", e->name);
+      k->nsaved_cp++;
+    }
+  } else {
+    for (int i = 0; i < k->nrp && k->nsaved_cp < 32; i++) {
+      DProp* rp = &k->rprops[i];
+      if (rp->flags & DRM_MODE_PROP_IMMUTABLE) continue;
+      if (!rp->val) continue;
+      if (!is_calib_prop(rp->name)) continue;
+      k->saved_cp[k->nsaved_cp].id = rp->id;
+      k->saved_cp[k->nsaved_cp].val = rp->val;
+      snprintf(k->saved_cp[k->nsaved_cp].name, sizeof k->saved_cp[k->nsaved_cp].name, "%.63s", rp->name);
+      k->nsaved_cp++;
+    }
+  }
+
   uint32_t plane_ids[128];
   memset(plane_ids, 0, sizeof plane_ids);
   struct drm_mode_get_plane_res pres;
@@ -634,6 +850,88 @@ static int kms_open(Kms* k) {
   return 1;
 }
 
+static void kms_close(Kms* k);
+
+// Diagnostic/capture mode: run while HyperOS display services are still alive (read-only on
+// DRM, no master needed) and snapshot the active CRTC calibration properties to a file.
+static int save_calib(const char* path) {
+  Kms kms;
+  if (!kms_open(&kms)) {
+    if (kms.fd >= 0) close(kms.fd);
+    return 1;
+  }
+  int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+  if (fd < 0) {
+    fprintf(stderr, "panel: cannot write calib %s: %s\n", path, strerror(errno));
+    kms_close(&kms);
+    return 1;
+  }
+  uint8_t hdr[12];
+  memcpy(hdr, "HCAL", 4);
+  put_le32(hdr + 4, 1);
+  int count = 0;
+  // Header count is patched after entries are written.
+  if (!write_all_fd(fd, hdr, sizeof hdr)) {
+    close(fd); unlink(path); kms_close(&kms); return 1;
+  }
+  for (int i = 0; i < kms.nsaved_cp; i++) {
+    DProp* rp = NULL;
+    for (int j = 0; j < kms.nrp; j++) {
+      if (kms.rprops[j].id == kms.saved_cp[i].id) { rp = &kms.rprops[j]; break; }
+    }
+    if (!rp) continue;
+    int is_blob = (rp->flags & DRM_MODE_PROP_BLOB) != 0;
+    uint8_t* data = NULL;
+    uint32_t dlen = 0;
+    uint64_t u64 = kms.saved_cp[i].val;
+    if (is_blob) {
+      if (!read_blob_bytes(kms.fd, (uint32_t)rp->val, &data, &dlen)) {
+        fprintf(stderr, "panel: calib blob %s read failed; skipped\n", rp->name);
+        continue;
+      }
+    } else {
+      u64 = kms.saved_cp[i].val;
+    }
+    size_t nlen = strlen(rp->name);
+    if (nlen > 63) nlen = 63;
+    uint8_t nb[4], ib[4], lb[4];
+    put_le32(nb, (uint32_t)nlen);
+    put_le32(ib, (uint32_t)(is_blob ? 1 : 0));
+    put_le32(lb, is_blob ? dlen : 8);
+    int ok = write_all_fd(fd, nb, 4) && write_all_fd(fd, rp->name, nlen) &&
+             write_all_fd(fd, ib, 4) && write_all_fd(fd, lb, 4);
+    if (ok) {
+      if (is_blob) {
+        ok = write_all_fd(fd, data, dlen);
+      } else {
+        uint8_t vb[8];
+        put_le64(vb, u64);
+        ok = write_all_fd(fd, vb, 8);
+      }
+    }
+    free(data);
+    if (!ok) {
+      fprintf(stderr, "panel: calib write failed: %s\n", strerror(errno));
+      close(fd);
+      kms_close(&kms);
+      return 1;
+    }
+    count++;
+    fprintf(stderr, "panel: calib saved %s (%s %u bytes)\n", rp->name, is_blob ? "blob" : "value",
+            is_blob ? dlen : 8);
+  }
+  if (lseek(fd, 8, SEEK_SET) >= 0) {
+    uint8_t cb[4];
+    put_le32(cb, (uint32_t)count);
+    ssize_t ig = write(fd, cb, 4);
+    (void)ig;
+  }
+  close(fd);
+  fprintf(stderr, "panel: calibration snapshot saved to %s (%d props)\n", path, count);
+  kms_close(&kms);
+  return 0;
+}
+
 static void kms_close(Kms* k) {
   if (k->mode_blob) {
     struct drm_mode_destroy_blob db;
@@ -719,15 +1017,23 @@ static int atomic_ioctl(Kms* k, AtomicArrays* a, uint32_t flags) {
 
 // Combined modeset (connector + crtc + planes, disabling other planes bound to our CRTC).
 static int build_combined(Kms* k, Plane* left, Plane* right, int split, int zpos_right, uint32_t fb, uint32_t blob,
-                          AtomicArrays* a) {
+                          int include_cp, AtomicArrays* a) {
   aa_reset(a);
   uint32_t cp[2]; uint64_t cv[2]; int cn = 0;
   cp[cn] = k->conn_crtc_prop; cv[cn] = k->crtc; cn++;
   if (k->conn_ft_prop) { cp[cn] = k->conn_ft_prop; cv[cn] = k->conn_ft_val; cn++; }
   if (!aa_obj(a, k->conn, cn, cp, cv)) return 0;
-  uint32_t rp[2] = { k->crtc_active_prop, k->crtc_mode_prop };
-  uint64_t rv[2] = { 1, blob };
-  if (!aa_obj(a, k->crtc, 2, rp, rv)) return 0;
+  uint32_t rp[64]; uint64_t rv[64]; int rn = 0;
+  rp[rn] = k->crtc_active_prop; rv[rn] = 1; rn++;
+  rp[rn] = k->crtc_mode_prop; rv[rn] = blob; rn++;
+  if (include_cp) {
+    for (int i = 0; i < k->nsaved_cp && rn < 64; i++) {
+      rp[rn] = k->saved_cp[i].id;
+      rv[rn] = k->saved_cp[i].val;
+      rn++;
+    }
+  }
+  if (!aa_obj(a, k->crtc, rn, rp, rv)) return 0;
   PairList pl;
   if (split && right) {
     uint32_t half = (uint32_t)k->panel_w / 2;
@@ -770,15 +1076,23 @@ static int build_reset(Kms* k, Plane* left, Plane* right, int split, AtomicArray
   return 1;
 }
 
-static int build_mode_only(Kms* k, uint32_t blob, AtomicArrays* a) {
+static int build_mode_only(Kms* k, uint32_t blob, int include_cp, AtomicArrays* a) {
   aa_reset(a);
   uint32_t cp[2]; uint64_t cv[2]; int cn = 0;
   cp[cn] = k->conn_crtc_prop; cv[cn] = k->crtc; cn++;
   if (k->conn_ft_prop) { cp[cn] = k->conn_ft_prop; cv[cn] = k->conn_ft_val; cn++; }
   if (!aa_obj(a, k->conn, cn, cp, cv)) return 0;
-  uint32_t rp[2] = { k->crtc_active_prop, k->crtc_mode_prop };
-  uint64_t rv[2] = { 1, blob };
-  return aa_obj(a, k->crtc, 2, rp, rv);
+  uint32_t rp[64]; uint64_t rv[64]; int rn = 0;
+  rp[rn] = k->crtc_active_prop; rv[rn] = 1; rn++;
+  rp[rn] = k->crtc_mode_prop; rv[rn] = blob; rn++;
+  if (include_cp) {
+    for (int i = 0; i < k->nsaved_cp && rn < 64; i++) {
+      rp[rn] = k->saved_cp[i].id;
+      rv[rn] = k->saved_cp[i].val;
+      rn++;
+    }
+  }
+  return aa_obj(a, k->crtc, rn, rp, rv);
 }
 
 static int build_attach(Kms* k, Plane* left, Plane* right, int split, int zpos_right, uint32_t fb, AtomicArrays* a) {
@@ -873,8 +1187,11 @@ static int kms_modeset(Kms* k) {
     return 0;
   }
   k->mode_blob = cb.blob_id;
-  fprintf(stderr, "panel: KMS connector=%u crtc=%u mode=\"%s\" %dx%d@%u planes=%d\n", k->conn, k->crtc,
-          k->mode.name, k->panel_w, k->panel_h, k->mode.vrefresh, k->nplanes);
+  fprintf(stderr, "panel: KMS connector=%u crtc=%u mode=\"%s\" %dx%d@%u planes=%d calib_props=%d\n", k->conn, k->crtc,
+          k->mode.name, k->panel_w, k->panel_h, k->mode.vrefresh, k->nplanes, k->nsaved_cp);
+  for (int i = 0; i < k->nsaved_cp; i++) {
+    fprintf(stderr, "panel: calib %s=%llu\n", k->saved_cp[i].name, (unsigned long long)k->saved_cp[i].val);
+  }
 
   Candidate cands[96];
   int nc = build_candidates(k, cands, 96);
@@ -901,14 +1218,29 @@ static int kms_modeset(Kms* k) {
                 c.left->id, c.right ? c.right->id : 0, strerror(errno));
         continue;
       }
-      // Activate the mode before attaching planes.
-      build_mode_only(k, k->mode_blob, &a);
-      if (atomic_ioctl(k, &a, DRM_MODE_ATOMIC_TEST_ONLY | DRM_MODE_ATOMIC_ALLOW_MODESET) != 0 ||
-          atomic_ioctl(k, &a, DRM_MODE_ATOMIC_ALLOW_MODESET) != 0) {
-        fprintf(stderr, "panel: candidate %s L=%u R=%u: mode-only failed: %s\n", c.split ? "split" : "single",
+      // Activate the mode before attaching planes. Include the saved panel calibration
+      // (demura/colour) properties so SDE reloads those LUTs; fall back to a plain mode set
+      // if the kernel rejects one of them.
+      int cp_mode = k->nsaved_cp > 0;
+      build_mode_only(k, k->mode_blob, cp_mode, &a);
+      if (atomic_ioctl(k, &a, DRM_MODE_ATOMIC_TEST_ONLY | DRM_MODE_ATOMIC_ALLOW_MODESET) != 0) {
+        if (cp_mode) {
+          fprintf(stderr, "panel: mode-only with calib props TEST_ONLY failed: %s; retrying without\n", strerror(errno));
+          cp_mode = 0;
+          build_mode_only(k, k->mode_blob, 0, &a);
+        }
+        if (atomic_ioctl(k, &a, DRM_MODE_ATOMIC_TEST_ONLY | DRM_MODE_ATOMIC_ALLOW_MODESET) != 0) {
+          fprintf(stderr, "panel: candidate %s L=%u R=%u: mode-only TEST_ONLY failed: %s\n", c.split ? "split" : "single",
+                  c.left->id, c.right ? c.right->id : 0, strerror(errno));
+          continue;
+        }
+      }
+      if (atomic_ioctl(k, &a, DRM_MODE_ATOMIC_ALLOW_MODESET) != 0) {
+        fprintf(stderr, "panel: candidate %s L=%u R=%u: mode-only commit failed: %s\n", c.split ? "split" : "single",
                 c.left->id, c.right ? c.right->id : 0, strerror(errno));
         continue;
       }
+      fprintf(stderr, "panel: mode-only committed (calib=%s)\n", cp_mode ? "yes" : "no");
       // Attach the plane(s) on the active mode.
       build_attach(k, c.left, c.right, c.split, c.zpos_right, k->fb[0].fb_id, &a);
       if (atomic_ioctl(k, &a, DRM_MODE_ATOMIC_TEST_ONLY) != 0) {
@@ -933,15 +1265,17 @@ static int kms_modeset(Kms* k) {
     // Fallback: combined modeset commit for the preferred candidate(s).
     for (int i = 0; i < nc && !committed; i++) {
       Candidate c = cands[i];
-      build_combined(k, c.left, c.right, c.split, c.zpos_right, k->fb[0].fb_id, k->mode_blob, &a);
-      if (atomic_ioctl(k, &a, DRM_MODE_ATOMIC_TEST_ONLY) != 0) continue;
-      if (atomic_ioctl(k, &a, DRM_MODE_ATOMIC_ALLOW_MODESET) != 0) continue;
-      fprintf(stderr, "panel: combined modeset ok (%s L=%u R=%u)\n", c.split ? "split" : "single", c.left->id,
-              c.right ? c.right->id : 0);
-      k->left = c.left;
-      k->right = c.right;
-      k->split = c.split;
-      committed = 1;
+      for (int cp_mode = k->nsaved_cp > 0 ? 1 : 0; cp_mode >= 0 && !committed; cp_mode--) {
+        build_combined(k, c.left, c.right, c.split, c.zpos_right, k->fb[0].fb_id, k->mode_blob, cp_mode, &a);
+        if (atomic_ioctl(k, &a, DRM_MODE_ATOMIC_TEST_ONLY | DRM_MODE_ATOMIC_ALLOW_MODESET) != 0) continue;
+        if (atomic_ioctl(k, &a, DRM_MODE_ATOMIC_ALLOW_MODESET) != 0) continue;
+        fprintf(stderr, "panel: combined modeset ok (%s L=%u R=%u calib=%s)\n", c.split ? "split" : "single",
+                c.left->id, c.right ? c.right->id : 0, cp_mode ? "yes" : "no");
+        k->left = c.left;
+        k->right = c.right;
+        k->split = c.split;
+        committed = 1;
+      }
     }
   }
   if (!committed) {
@@ -982,7 +1316,7 @@ static int kms_test_only_check(Kms* k) {
   for (int i = 0; i < nc; i++) {
     Candidate c = cands[i];
     AtomicArrays a;
-    build_combined(k, c.left, c.right, c.split, 0, k->fb[0].fb_id, k->mode_blob, &a);
+    build_combined(k, c.left, c.right, c.split, 0, k->fb[0].fb_id, k->mode_blob, 1, &a);
     errno = 0;
     int r = atomic_ioctl(k, &a, DRM_MODE_ATOMIC_TEST_ONLY | DRM_MODE_ATOMIC_ALLOW_MODESET);
     int e = errno;
@@ -990,7 +1324,7 @@ static int kms_test_only_check(Kms* k) {
             c.right ? c.right->id : 0, r == 0 ? "OK" : "FAIL", r == 0 ? "" : " ", r == 0 ? "" : strerror(e));
     if (r == 0) ok = 1;
     if (c.split) {
-      build_combined(k, c.left, c.right, 1, 1, k->fb[0].fb_id, k->mode_blob, &a);
+      build_combined(k, c.left, c.right, 1, 1, k->fb[0].fb_id, k->mode_blob, 1, &a);
       errno = 0;
       r = atomic_ioctl(k, &a, DRM_MODE_ATOMIC_TEST_ONLY | DRM_MODE_ATOMIC_ALLOW_MODESET);
       e = errno;
@@ -1054,27 +1388,50 @@ static int write_all(int fd, const void* buf, size_t len) {
   return 1;
 }
 
-// Scale RGBA frame (src_w x src_h) into the XRGB8888 dumb framebuffer (panel_w x panel_h).
+// Scale RGBA frame (src_w x src_h) into the XRGB8888 dumb framebuffer (panel_w x panel_h),
+// preserving the guest aspect ratio (letterboxed/pillarboxed in black when the aspects differ).
 static void scale_rgba_to_xrgb(const uint8_t* src, int src_w, int src_h, uint32_t* dst, int dst_w, int dst_h,
                                int dst_pitch_px) {
-  int* xmap = malloc(sizeof(int) * (size_t)dst_w);
-  if (!xmap) return;
-  for (int x = 0; x < dst_w; x++) {
-    int sx = (int)(((int64_t)x * src_w) / dst_w);
+  if (src_w <= 0 || src_h <= 0 || dst_w <= 0 || dst_h <= 0) return;
+  int out_w, out_h;
+  if ((uint64_t)src_w * (uint64_t)dst_h >= (uint64_t)dst_w * (uint64_t)src_h) {
+    // width-limited
+    out_w = dst_w;
+    out_h = (int)(((uint64_t)src_h * (uint64_t)dst_w + (uint64_t)src_w / 2u) / (uint64_t)src_w);
+    if (out_h > dst_h) out_h = dst_h;
+  } else {
+    // height-limited
+    out_h = dst_h;
+    out_w = (int)(((uint64_t)src_w * (uint64_t)dst_h + (uint64_t)src_h / 2u) / (uint64_t)src_h);
+    if (out_w > dst_w) out_w = dst_w;
+  }
+  if (out_w < 1) out_w = 1;
+  if (out_h < 1) out_h = 1;
+  int off_x = (dst_w - out_w) / 2;
+  int off_y = (dst_h - out_h) / 2;
+  int* xmap = malloc(sizeof(int) * (size_t)out_w);
+  int* ymap = malloc(sizeof(int) * (size_t)out_h);
+  if (!xmap || !ymap) { free(xmap); free(ymap); return; }
+  for (int x = 0; x < out_w; x++) {
+    int sx = (int)(((int64_t)x * src_w) / out_w);
     if (sx >= src_w) sx = src_w - 1;
     xmap[x] = sx;
   }
-  for (int y = 0; y < dst_h; y++) {
-    int sy = (int)(((int64_t)y * src_h) / dst_h);
+  for (int y = 0; y < out_h; y++) {
+    int sy = (int)(((int64_t)y * src_h) / out_h);
     if (sy >= src_h) sy = src_h - 1;
-    const uint32_t* srow = (const uint32_t*)(src + (size_t)sy * (size_t)src_w * 4u);
-    uint32_t* drow = dst + (size_t)y * (size_t)dst_pitch_px;
-    for (int x = 0; x < dst_w; x++) {
+    ymap[y] = sy;
+  }
+  for (int y = 0; y < out_h; y++) {
+    const uint32_t* srow = (const uint32_t*)(src + (size_t)ymap[y] * (size_t)src_w * 4u);
+    uint32_t* drow = dst + (size_t)(off_y + y) * (size_t)dst_pitch_px + off_x;
+    for (int x = 0; x < out_w; x++) {
       uint32_t in = srow[xmap[x]]; // bytes R,G,B,A in memory
       drow[x] = ((in & 0x000000FFu) << 16) | (in & 0x0000FF00u) | ((in & 0x00FF0000u) >> 16);
     }
   }
   free(xmap);
+  free(ymap);
 }
 
 static int kms_flip(Kms* k) {
@@ -1561,6 +1918,8 @@ static int run_relay(const char* stage, int port, int connect_timeout_ms) {
 
 int main(int argc, char** argv) {
   const char* stage = "/data/local/tmp/hyperios";
+  const char* save_calib_path = NULL;
+  const char* calib_path = NULL;
   int port = 27042;
   int check = 0;
   int connect_timeout_ms = 180000;
@@ -1569,10 +1928,15 @@ int main(int argc, char** argv) {
     else if (!strcmp(argv[i], "--port") && i + 1 < argc) port = atoi(argv[++i]);
     else if (!strcmp(argv[i], "--connect-timeout") && i + 1 < argc) connect_timeout_ms = atoi(argv[++i]) * 1000;
     else if (!strcmp(argv[i], "--check")) check = 1;
+    else if (!strcmp(argv[i], "--save-calib") && i + 1 < argc) save_calib_path = argv[++i];
+    else if (!strcmp(argv[i], "--calib") && i + 1 < argc) calib_path = argv[++i];
     else {
-      fprintf(stderr, "usage: %s [--stage DIR] [--port N] [--connect-timeout SEC] [--check]\n", argv[0]);
+      fprintf(stderr, "usage: %s [--stage DIR] [--port N] [--connect-timeout SEC] [--calib FILE] [--check] [--save-calib FILE]\n", argv[0]);
       return 2;
     }
+  }
+  if (save_calib_path) {
+    return save_calib(save_calib_path);
   }
   if (port <= 0 || port > 65535) {
     fprintf(stderr, "panel: invalid port\n");
@@ -1585,5 +1949,15 @@ int main(int argc, char** argv) {
     kms_close(&kms);
     return rc;
   }
-  return run_relay(stage, port, connect_timeout_ms);
+  if (calib_path) {
+    int loaded = calib_load(calib_path);
+    if (loaded > 0) {
+      fprintf(stderr, "panel: loaded calibration snapshot %s (%d props)\n", calib_path, loaded);
+    } else {
+      fprintf(stderr, "panel: warning: no usable calibration in %s; using live CRTC props\n", calib_path);
+    }
+  }
+  int rc = run_relay(stage, port, connect_timeout_ms);
+  calib_free();
+  return rc;
 }

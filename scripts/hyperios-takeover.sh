@@ -25,7 +25,8 @@ set -u
 VERSION="0.1.0"
 DEFAULT_STAGE="/data/local/tmp/hyperios"
 STAGE="${HYPERIOS_STAGE:-$DEFAULT_STAGE}"
-SELF="$0"
+SELF_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+SELF="$SELF_DIR/$(basename -- "$0")"
 PATH="/system/bin:/system/xbin:/vendor/bin:${PATH:-/usr/bin:/bin}"
 export PATH
 LC_ALL=C
@@ -92,12 +93,24 @@ stop_process_tree() {
   for _p in $TREE; do kill -KILL "$_p" 2>/dev/null || true; done
 }
 
+# PIDs whose executable is this stage's iKernel binary. iKernel forks all guest processes
+# without exec (their comm changes to launchd/backboardd/SpringBoard, argv[0] and /proc/pid/exe
+# stay the iKernel path), and they may be children of worker threads rather than the main
+# pid's children list, so /proc/*/exe is the reliable way to find every one.
+scan_ikernel_pids() {
+  ls -l /proc/[0-9]*/exe 2>/dev/null |
+    awk -v target="$STAGE/runtime/bin/ikernel" '$NF == target { split($(NF-2), a, "/"); print a[3] }'
+}
+
 stop_ikernel() {
   TREE=""
   if [ -n "${IK_LAUNCH_PID:-}" ]; then
     collect_tree "$IK_LAUNCH_PID"
   fi
-  _ik=$(tr -d ' \t\r\n' < "$STAGE/logs/session.pid" 2>/dev/null || true)
+  _ik=""
+  if [ -r "$STAGE/logs/session.pid" ]; then
+    _ik=$(tr -d ' \t\r\n' < "$STAGE/logs/session.pid" 2>/dev/null || true)
+  fi
   case "$_ik" in
     ''|*[!0-9]*) ;;
     *)
@@ -107,16 +120,25 @@ stop_ikernel() {
       fi
       ;;
   esac
+  for _p in $(scan_ikernel_pids); do
+    case " ${TREE:-} " in *" $_p "*) ;; *) collect_tree "$_p" ;; esac
+  done
   if [ -n "${TREE:-}" ]; then
     log "stopping iKernel process tree:${TREE}"
     stop_process_tree
+  fi
+  # Catch anything that forked or respawned while the first sweep was stopping.
+  _left=$(scan_ikernel_pids)
+  if [ -n "$_left" ]; then
+    log "stopping remaining iKernel processes:${_left}"
+    for _p in $_left; do kill -KILL "$_p" 2>/dev/null || true; done
   fi
   if [ -n "${IK_LAUNCH_PID:-}" ]; then
     kill -KILL "$IK_LAUNCH_PID" 2>/dev/null || true
     wait "$IK_LAUNCH_PID" 2>/dev/null || true
     IK_LAUNCH_PID=""
   fi
-  rm -f "$STAGE/logs/session.pid" 2>/dev/null || true
+  rm -f "$STAGE/logs/session.pid" "$STAGE/logs/calib.bin" 2>/dev/null || true
 }
 
 # Start composer -> SurfaceFlinger -> zygote and wait for ActivityManager. Used by both the
@@ -195,7 +217,10 @@ cmd_start() {
     fi
     refuse "a stale takeover session marker exists; run hyperios-ctl.sh return first to restore HyperOS"
   fi
-  _ik=$(tr -d ' \t\r\n' < "$STAGE/logs/session.pid" 2>/dev/null || true)
+  _ik=""
+  if [ -r "$STAGE/logs/session.pid" ]; then
+    _ik=$(tr -d ' \t\r\n' < "$STAGE/logs/session.pid" 2>/dev/null || true)
+  fi
   if [ -n "$_ik" ] && [ -r "/proc/$_ik/cmdline" ] &&
      tr '\0' ' ' < "/proc/$_ik/cmdline" 2>/dev/null | grep -qE 'hyperios|ikernel'; then
     refuse "an iKernel session is already running (pid $_ik); return to HyperOS first"
@@ -262,6 +287,8 @@ cmd_run() {
   if [ -w /sys/fs/cgroup/cgroup.procs ]; then
     echo $$ > /sys/fs/cgroup/cgroup.procs 2>/dev/null || log "warning: could not move supervisor to root cgroup"
   fi
+  mkdir -p "$STAGE/logs" || { log "cannot create stage logs directory"; return 1; }
+  [ -L "$STAGE/logs" ] && { log "stage logs directory must not be a symlink"; return 1; }
   RELAY_PID=""
   IK_LAUNCH_PID=""
   UI_STOPPED=0
@@ -293,6 +320,16 @@ cmd_run() {
   "$STAGE/bin/hyperios-launch" --stage "$STAGE" >> "$STAGE/logs/ikernel.log" 2>&1 &
   IK_LAUNCH_PID=$!
   sleep 3
+
+  # Snapshot the active CRTC calibration (OLED demura LUTs, IGC/GC/gamut/SPR) while HyperOS
+  # display services are still alive. The relay re-applies these in its activation commit so
+  # the panel keeps its factory burn-in/mura compensation and colour calibration.
+  log "capturing panel calibration snapshot"
+  if "$STAGE/bin/hyperios-panel" --save-calib "$STAGE/logs/calib.bin" >> "$PANEL_LOG" 2>&1; then
+    log "calibration snapshot captured ($STAGE/logs/calib.bin)"
+  else
+    log "warning: calibration snapshot failed; relay will try live CRTC properties"
+  fi
 
   # Stop framework and display owners. composer holds DRM master on this phone, so it must stop
   # for the relay to take over card0. Wait briefly for everything to release the device.
@@ -334,7 +371,12 @@ cmd_run() {
   _port=$(config_get panel_port 27042)
   case "$_port" in ''|*[!0-9]*) _port=27042 ;; esac
   log "starting panel relay (port $_port)"
-  "$STAGE/bin/hyperios-panel" --stage "$STAGE" --port "$_port" --connect-timeout 180 >> "$PANEL_LOG" 2>&1 &
+  if [ -s "$STAGE/logs/calib.bin" ]; then
+    "$STAGE/bin/hyperios-panel" --stage "$STAGE" --port "$_port" --connect-timeout 180 \
+      --calib "$STAGE/logs/calib.bin" >> "$PANEL_LOG" 2>&1 &
+  else
+    "$STAGE/bin/hyperios-panel" --stage "$STAGE" --port "$_port" --connect-timeout 180 >> "$PANEL_LOG" 2>&1 &
+  fi
   RELAY_PID=$!
 
   _deadline=$(( $(date +%s 2>/dev/null || echo 0) + 480 ))

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.1 — 2026-12-26
+
+### Fixed (from the first on-device takeover test)
+
+- **Aspect ratio / resolution:** the default guest display is now `1170x2604@3` (390×868 pt @3), matching the Xiaomi 15 panel aspect (1200×2670 ≈ 0.4494 vs 0.4493) instead of `1170x2532@3` (which looked stretched horizontally when scaled to fill the panel). `hyperios-panel` now aspect-fits any mismatched frame size (letterboxing in black) rather than stretching it. Updated defaults/hints in launcher, `hyperios-ctl`, runtime installer, app Settings, tests, docs and runtime README.
+- **OLED demura / panel calibration:** the first takeover modeset reset the CRTC and re-activated the mode without re-applying the panel's factory calibration blocks, so burn-in/mura compensation and colour LUTs were not loaded. The supervisor now runs `hyperios-panel --save-calib logs/calib.bin` while HyperOS display services are still alive (read-only; captures `SDE_DEMURA_INIT_CFG_V3`, `SDE_DEMURA_CFG0_PARAM2`, `SDE_DEMURA_BACKLIGHT_V1`, `SDE_DSPP_*` IGC/PCC/GC/gamut/HSIC/MEMCOL and `SDE_SPR_INIT_CFG_V2` — 10 props / ~67 KB on the test phone). The relay recreates the blobs and includes the calibration properties in its mode activation commit so SDE marks them dirty and reloads the LUTs, falling back to live CRTC props / a plain mode set if a property is rejected.
+- **Guest process cleanup:** iKernel forks ~250 guest processes without `exec`; its root `SIGTERM` left them orphaned after Return. Both `hyperios-takeover.sh return` and hosted `hyperios-ctl.sh return` now also find every process whose `/proc/<pid>/exe` is `$STAGE/runtime/bin/ikernel` and stop them (TERM then KILL). The on-device test leftovers were cleaned and the supervisor logs the stopped tree.
+- **Harmless log warning:** missing `logs/session.pid` no longer prints a shell redirection error during takeover start/stop.
+- **Backlight restore:** v0.5.0 relay drives `/sys/class/backlight/panel0-backlight/brightness` from `IDPW` (already in the previous runtime rebuild; noted here for completeness).
+- App version 0.5.1 (versionCode 16). First live takeover test confirmed first frame, touch forwarding, Volume Up+Down return and clean HyperOS service restart; see docs/hardware-handoff.md §5.
+
 ## 0.5.0 — 2026-12-26
 
 ### Added
