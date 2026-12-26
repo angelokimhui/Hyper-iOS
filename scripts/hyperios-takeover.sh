@@ -200,6 +200,18 @@ start_hyperos_ui() {
     _i=$((_i + 1))
   done
   sleep 0.5
+  # A stopped/started zygote runs system_server's CrashRecoveryModule again without a
+  # kernel reboot, so PackageWatchdog.noteBoot() sees another "boot" inside the same
+  # uptime window. Once a previous session left its observer mitigation count nonzero,
+  # the next noteBoot() would trigger boot-loop mitigation and RecoverySystem's
+  # prompt-and-wipe-data (RescueParty). Reset only the volatile crash-recovery window
+  # and counters before starting zygote; the module then performs its own normal
+  # observer-count reset (and writes its metadata) without any persistent change.
+  setprop crashrecovery.boot_mitigation_start -3600001 2>/dev/null || true
+  setprop crashrecovery.rescue_boot_count 0 2>/dev/null || true
+  setprop crashrecovery.rescue_boot_start 0 2>/dev/null || true
+  setprop crashrecovery.attempting_reboot false 2>/dev/null || true
+  setprop crashrecovery.attempting_factory_reset false 2>/dev/null || true
   setprop ctl.start zygote 2>/dev/null || true
   _i=0
   while [ "$_i" -lt 50 ]; do

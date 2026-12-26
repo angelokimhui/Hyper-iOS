@@ -71,11 +71,13 @@ def main() -> int:
 // actually used (0: packed width*4 rows). w[1] of 'IDPF' may request a padded
 // row stride matching the relay's dumb-buffer pitch.
 uint64_t scan_raw(std::vector<uint8_t>* out, uint32_t* width, uint32_t* height,
-                  uint32_t want_stride, uint32_t* used_stride) {
+                  uint32_t want_stride, uint32_t* used_stride, uint32_t* lock_us, uint32_t* copy_us) {
   auto lock = g_scanout_lock.load();
   auto unlock = g_scanout_unlock.load();
   Picture p;
+  const uint64_t lock_t0 = now_us();
   if (!lock || !unlock || !lock(&p)) return 0;
+  const uint64_t lock_t1 = now_us();
   if (p.rgba16f) {
     unlock();
     return 0;
@@ -124,9 +126,12 @@ uint64_t scan_raw(std::vector<uint8_t>* out, uint32_t* width, uint32_t* height,
     }
     h = (h ^ rh ^ (static_cast<uint64_t>(y + 1) * 0x9e3779b97f4a7c15ull)) * kPrime;
   }
+  const uint64_t copy_t1 = now_us();
   const uint32_t src_stride = static_cast<uint32_t>(p.bytes_per_row);
   const uint32_t pw = p.width, ph = p.height;
   unlock();
+  *lock_us = static_cast<uint32_t>(lock_t1 - lock_t0);
+  *copy_us = static_cast<uint32_t>(copy_t1 - lock_t1);
   static std::atomic<bool> logged{false};
   if (!logged.exchange(true)) {
     logf("panel link: raw frame %ux%u row=%zu src_stride=%u out_stride=%zu copy=%zu", pw, ph, row, src_stride,
@@ -168,6 +173,7 @@ uint64_t scan_raw(std::vector<uint8_t>* out, uint32_t* width, uint32_t* height,
         "  ScanPacer pacer;\n",
         "  uint64_t sent_hash = 0;\n"
         "  uint64_t stat_frames = 0, stat_scan_us = 0, stat_send_us = 0, stat_start_us = 0;\n"
+        "  uint64_t stat_lock_us = 0, stat_copy_us = 0;\n"
         "  ScanPacer pacer;\n",
         "sender stats locals",
     )
@@ -204,9 +210,10 @@ uint64_t scan_raw(std::vector<uint8_t>* out, uint32_t* width, uint32_t* height,
         "    hdr[3] = seen;\n"
         "    if (!write_all(fd, hdr, sizeof hdr) || !write_all(fd, out.data(), out.size())) break;\n",
         "    pacer.note_scan(now_us(), scan_cap_fps);\n"
-        "    uint32_t w = 0, h = 0, out_stride = 0;\n"
+        "    uint32_t w = 0, h = 0, out_stride = 0, lock_us = 0, copy_us = 0;\n"
         "    const uint64_t scan_t0 = now_us();\n"
-        "    uint64_t hash = raw_bgra ? scan_raw(&out, &w, &h, raw_stride, &out_stride) : scan(&out, &w, &h);\n"
+        "    uint64_t hash = raw_bgra ? scan_raw(&out, &w, &h, raw_stride, &out_stride, &lock_us, &copy_us)\n"
+        "                            : scan(&out, &w, &h);\n"
         "    const uint64_t scan_t1 = now_us();\n"
         "    if (!hash || hash == sent_hash) continue;  // nothing to show, or the same picture again\n"
         "    sent_hash = hash;\n"
@@ -220,13 +227,17 @@ uint64_t scan_raw(std::vector<uint8_t>* out, uint32_t* width, uint32_t* height,
         "    if (stat_start_us == 0) stat_start_us = send_t1;\n"
         "    stat_scan_us += scan_t1 - scan_t0;\n"
         "    stat_send_us += send_t1 - send_t0;\n"
+        "    stat_lock_us += lock_us;\n"
+        "    stat_copy_us += copy_us;\n"
         "    if (++stat_frames >= 120) {\n"
         "      const uint64_t elapsed = send_t1 > stat_start_us ? send_t1 - stat_start_us : 1;\n"
-        "      logf(\"panel link: %llu frames %.1f fps scan=%.2fms send=%.2fms\",\n"
+        "      logf(\"panel link: %llu frames %.1f fps scan=%.2fms lock=%.2fms copy=%.2fms send=%.2fms\",\n"
         "           (unsigned long long)stat_frames, 1000000.0 * (double)stat_frames / (double)elapsed,\n"
         "           (double)stat_scan_us / (1000.0 * (double)stat_frames),\n"
+        "           (double)stat_lock_us / (1000.0 * (double)stat_frames),\n"
+        "           (double)stat_copy_us / (1000.0 * (double)stat_frames),\n"
         "           (double)stat_send_us / (1000.0 * (double)stat_frames));\n"
-        "      stat_frames = stat_scan_us = stat_send_us = 0;\n"
+        "      stat_frames = stat_scan_us = stat_send_us = stat_lock_us = stat_copy_us = 0;\n"
         "      stat_start_us = 0;\n"
         "    }\n",
         "padded raw send path + stats",

@@ -2162,6 +2162,8 @@ static int find_input_devices(InputCtx* ctx) {
     int has_t = ev_has_bit(evbits, EV_ABS);
     int is_jack = strstr(name, "Jack") || strstr(name, "Headset") || strstr(name, "Headphones");
     int is_bark = strstr(name, "bark") != NULL;
+    int is_virtual = strstr(name, "uinput") != NULL || strstr(name, "virtual") != NULL ||
+                     strstr(name, "Virtual") != NULL;
     int want_touch = has_t && ((ctx->touch_fd < 0 && strstr(name, "Touch")) || strstr(name, "Xiaomi_Touch_Input_0"));
     if (want_touch) {
       struct input_absinfo ax, ay;
@@ -2180,7 +2182,7 @@ static int find_input_devices(InputCtx* ctx) {
         }
       }
     }
-    if (!is_jack && !is_bark) {
+    if (!is_jack && !is_bark && !is_virtual) {
       if (has_u && ctx->up_fd < 0) {
         ctx->up_fd = fd;
         fprintf(stderr, "panel: volume-up %s (%s)\n", path, name);
