@@ -178,6 +178,28 @@ start_hyperos_ui() {
     _i=$((_i + 1))
   done
   sleep 1
+  # A stopped/started zygote does not run zygote's init `onrestart` hooks. Without restarting
+  # netd here, its DNS resolver keeps the previous system_server's one-shot state and the new
+  # system_server dies in ConnectivityService ("Already called by AID_SYSTEM"), adding a
+  # system_server_crash to DropBox; repeated takeovers then make RescueParty boot recovery's
+  # prompt-and-wipe screen. Mirror zygote's onrestart services before starting zygote.
+  log "restarting init services from zygote's onrestart (netd, wificond, media, ...)"
+  for _svc in audioserver cameraserver media; do
+    setprop ctl.restart "$_svc" 2>/dev/null || true
+  done
+  if [ "$(getprop init.svc.media.tuner 2>/dev/null)" = running ]; then
+    setprop ctl.restart media.tuner 2>/dev/null || true
+  fi
+  setprop ctl.restart netd 2>/dev/null || true
+  setprop ctl.restart wificond 2>/dev/null || true
+  setprop ctl.restart vendor.ipacm 2>/dev/null || true
+  _i=0
+  while [ "$_i" -lt 50 ]; do
+    [ "$(getprop init.svc.netd 2>/dev/null)" = running ] && break
+    sleep 0.2
+    _i=$((_i + 1))
+  done
+  sleep 0.5
   setprop ctl.start zygote 2>/dev/null || true
   _i=0
   while [ "$_i" -lt 50 ]; do
