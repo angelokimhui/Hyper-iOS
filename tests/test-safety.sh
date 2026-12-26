@@ -214,6 +214,20 @@ case "$out" in
   *takeover*) not_ok "takeover key is not passed to ikernel" ;;
   *) ok "takeover key is not passed to ikernel" ;;
 esac
+# Basic GPU acceleration: GPU host is optional and uses the existing panel-link display path.
+printf '#!/bin/sh\nexit 0\n' > "$RT_STAGE/runtime/bin/ikernel-gpuhost"
+chmod +x "$RT_STAGE/runtime/bin/ikernel-gpuhost"
+printf 'gpu=%s/logs/gpu.sock\n' "$RT_STAGE" >> "$RT_STAGE/config/ikernel.conf"
+out=$(HYPERIOS_STAGE="$RT_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$RT_STAGE/bin/hyperios-launch" --stage "$RT_STAGE" --print 2>&1); rc=$?
+check_eq "launcher --print with gpu host succeeds" "0" "$rc"
+check_contains "launcher passes gpu socket" "'--gpu' '$RT_STAGE/logs/gpu.sock'" "$out"
+check_contains "launcher excludes camera gpu service" "'--gpu-not' 'cameracaptured'" "$out"
+check_contains "launcher disables precompiled pipelines for gpu" "'--system-env' 'CA_DISABLE_PRECOMPILED_PIPELINES=1'" "$out"
+case "$out" in
+  *--display*) not_ok "basic gpu launch does not use display link" ;;
+  *) ok "basic gpu launch does not use display link" ;;
+esac
+rm -f "$RT_STAGE/runtime/bin/ikernel-gpuhost"
 out=$(HYPERIOS_STAGE="$RT_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$CTL" check 2>&1); rc=$?
 check_contains "check runtime passes after image prep" "check runtime=pass" "$out"
 check_contains "check image passes after image prep" "check image=pass" "$out"

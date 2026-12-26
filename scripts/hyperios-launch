@@ -181,8 +181,29 @@ set -- "$IKERNEL" --root "$GUEST_ROOT"
 [ -n "$panel_port" ] && set -- "$@" --panel-port "$panel_port"
 [ -n "$panel_socket" ] && set -- "$@" --panel-socket "$panel_socket"
 [ -n "$audio_socket" ] && set -- "$@" --audio-socket "$audio_socket"
-if [ -n "$gpu_socket" ] && [ -x "$GPUHOST" ]; then
-  set -- "$@" --gpu "$gpu_socket"
+gpu_host=""
+if [ -n "$gpu_socket" ]; then
+  if [ -x "$STAGE/gpu/bin/ikernel-gpuhost" ]; then
+    gpu_host="$STAGE/gpu/bin/ikernel-gpuhost"
+  elif [ -x "$GPUHOST" ]; then
+    gpu_host="$GPUHOST"
+  fi
+fi
+if [ -n "$gpu_host" ]; then
+  # Basic GPU acceleration: Reims/Metal2Vulkan renders guest 3D, while finished
+  # frames still reach hyperios-panel through iKernel's v0.5.1 panel link.
+  set -- "$@" --gpu "$gpu_socket" --gpu-not cameracaptured
+  for _env in \
+    CA_DISABLE_PRECOMPILED_PIPELINES=1 \
+    CA_DISABLE_COMPRESSED_CG_IMAGES=1 \
+    CA_VIBRANT_CLAMP_LIMIT=1 \
+    RB_DISABLE_GPU=1 \
+    CA_DISABLE_COMPUTE_BLUR=1 \
+    CA_DISABLE_BACKDROP_COMPUTE=1 \
+    CA_DISABLE_COMPUTE_COPY_BASE_MIP=1 \
+    CA_DISABLE_COMPUTE_DOWNSAMPLE_BLUR=1; do
+    set -- "$@" --system-env "$_env"
+  done
 fi
 [ -n "$bluetooth_socket" ] && set -- "$@" --bluetooth-socket "$bluetooth_socket"
 [ -n "$wifi_socket" ] && set -- "$@" --wifi-socket "$wifi_socket"

@@ -153,7 +153,7 @@ stop_ikernel() {
     IK_LAUNCH_PID=""
   fi
   rm -f "$STAGE/logs/session.pid" "$STAGE/logs/calib.bin" "$STAGE/logs/hfc.bin" \
-    "$STAGE/logs/battery.sock" 2>/dev/null || true
+    "$STAGE/logs/battery.sock" "$STAGE/logs/gpu.sock" 2>/dev/null || true
 }
 
 # Start composer -> SurfaceFlinger -> zygote and wait for ActivityManager. Used by both the
@@ -355,6 +355,17 @@ restore_hyperos() {
     RELAY_PID=""
   fi
   stop_ikernel
+  if [ -n "${GPU_PID:-}" ]; then
+    kill -TERM "$GPU_PID" 2>/dev/null || true
+    _i=0
+    while [ "$_i" -lt 30 ] && kill -0 "$GPU_PID" 2>/dev/null; do
+      sleep 0.1
+      _i=$((_i + 1))
+    done
+    kill -KILL "$GPU_PID" 2>/dev/null || true
+    wait "$GPU_PID" 2>/dev/null || true
+    GPU_PID=""
+  fi
   if [ "${UI_STOPPED:-0}" = 1 ]; then
     if start_hyperos_ui; then
       log "takeover session ended cleanly"
@@ -383,6 +394,7 @@ cmd_run() {
   RELAY_PID=""
   IK_LAUNCH_PID=""
   BATTERY_PID=""
+  GPU_PID=""
   UI_STOPPED=0
   RESTORING=0
   log "takeover supervisor $VERSION starting (pid $$, stage $STAGE)"
@@ -417,6 +429,96 @@ cmd_run() {
     "$STAGE/bin/hyperios-panel" --battery-bridge "$_bsock" >> "$STAGE/logs/battery.log" 2>&1 &
     BATTERY_PID=$!
     log "battery bridge started (socket $_bsock pid $BATTERY_PID)"
+  fi
+
+  # Basic GPU acceleration: start upstream iDroid's GPU host before iKernel (which connects at
+  # launch). No --display: guest 3D is rendered on the GPU via Reims/Metal2Vulkan, and finished
+  # frames still go through iKernel's existing v0.5.1 panel link to hyperios-panel (CPU copy).
+  # Try the device's own Vulkan driver first, then bundled Turnip. Any failure falls back to CPU.
+  _gpu=$(config_get gpu "")
+  if [ -n "$_gpu" ]; then
+    _ghost=""
+    if [ -x "$STAGE/gpu/bin/ikernel-gpuhost" ]; then
+      _ghost="$STAGE/gpu/bin/ikernel-gpuhost"
+    elif [ -x "$STAGE/runtime/bin/ikernel-gpuhost" ]; then
+      _ghost="$STAGE/runtime/bin/ikernel-gpuhost"
+    fi
+    if [ -n "$_ghost" ]; then
+      if [ -d "$STAGE/gpu/guest/reims-graphics.bundle" ] && [ -d "$STAGE/image/root/System/Library/Extensions" ]; then
+        mkdir -p "$STAGE/image/root/System/Library/Extensions/reims-graphics.bundle" 2>/dev/null || true
+        cp -R "$STAGE/gpu/guest/reims-graphics.bundle/." \
+          "$STAGE/image/root/System/Library/Extensions/reims-graphics.bundle/" 2>/dev/null ||
+          log "warning: could not stage GPU guest bundle into image/root"
+      fi
+      case "$_gpu" in
+        "$STAGE"/*) rm -f "$_gpu" 2>/dev/null || true ;;
+      esac
+      mkdir -p "$STAGE/logs/gpu-home/tmp" 2>/dev/null || true
+      : > "$STAGE/logs/gpuhost.log" 2>/dev/null || true
+      _gmode=$(config_get phone_display "1170x2604@3")
+      _gmode=${_gmode%@*}
+      log "starting GPU host (system Vulkan, mode $_gmode, socket $_gpu, panel-link display)"
+      ( cd "$STAGE/logs/gpu-home" && export HOME="$STAGE/logs/gpu-home" TMPDIR="$STAGE/logs/gpu-home/tmp" &&
+        exec "$_ghost" --mode "$_gmode" "$_gpu" ) >> "$STAGE/logs/gpuhost.log" 2>&1 &
+      GPU_PID=$!
+      _i=0
+      _gpu_up=0
+      while [ "$_i" -lt 150 ]; do
+        if grep -q "gpu-host: listening on" "$STAGE/logs/gpuhost.log" 2>/dev/null; then
+          _gpu_up=1
+          break
+        fi
+        if ! kill -0 "$GPU_PID" 2>/dev/null; then
+          break
+        fi
+        sleep 0.1
+        _i=$((_i + 1))
+      done
+      if [ "$_gpu_up" != 1 ] &&
+         [ -f "$STAGE/gpu/lib/libvulkan_freedreno.so" ] && [ -f "$STAGE/gpu/bin/libidroid_vulkan.so" ]; then
+        log "GPU host system-driver attempt failed; retrying with bundled Turnip"
+        kill -TERM "$GPU_PID" 2>/dev/null || true
+        sleep 0.3
+        kill -KILL "$GPU_PID" 2>/dev/null || true
+        wait "$GPU_PID" 2>/dev/null || true
+        GPU_PID=""
+        case "$_gpu" in
+          "$STAGE"/*) rm -f "$_gpu" 2>/dev/null || true ;;
+        esac
+        log "starting GPU host (Turnip, mode $_gmode, socket $_gpu, panel-link display)"
+        ( cd "$STAGE/logs/gpu-home" && export HOME="$STAGE/logs/gpu-home" TMPDIR="$STAGE/logs/gpu-home/tmp" \
+            IDROID_VULKAN_DRIVER_NAME=libvulkan_freedreno.so &&
+          exec "$_ghost" --mode "$_gmode" --driver "$STAGE/gpu/lib" "$_gpu" ) >> "$STAGE/logs/gpuhost.log" 2>&1 &
+        GPU_PID=$!
+        _i=0
+        _gpu_up=0
+        while [ "$_i" -lt 150 ]; do
+          if grep -q "gpu-host: listening on" "$STAGE/logs/gpuhost.log" 2>/dev/null; then
+            _gpu_up=1
+            break
+          fi
+          if ! kill -0 "$GPU_PID" 2>/dev/null; then
+            break
+          fi
+          sleep 0.1
+          _i=$((_i + 1))
+        done
+      fi
+      if [ "$_gpu_up" = 1 ]; then
+        log "GPU host listening (pid $GPU_PID)"
+      else
+        log "warning: GPU host did not start; continuing with software rendering"
+        if [ -n "$GPU_PID" ]; then
+          kill -TERM "$GPU_PID" 2>/dev/null || true
+          sleep 0.2
+          kill -KILL "$GPU_PID" 2>/dev/null || true
+          wait "$GPU_PID" 2>/dev/null || true
+          GPU_PID=""
+        fi
+      fi
+    else
+      log "warning: gpu socket configured but no GPU host binary in $STAGE/gpu/bin or runtime/bin"
+    fi
   fi
 
   # Start iKernel first; it boots inside this detached root-cgroup session and survives zygote stop.
