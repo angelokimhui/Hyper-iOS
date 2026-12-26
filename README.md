@@ -8,7 +8,7 @@ A clean **OneOS-style iOS handoff for the Xiaomi 15 (`dada`)** powered by **iDro
 ![target](https://img.shields.io/badge/target-Xiaomi%2015%20%C2%B7%20dada%20%C2%B7%20SM8750-FF7A3D)
 
 > **Status: iKernel boots to the iOS Home Screen on the Xiaomi 15 in takeover mode (validated on-device).**
-> On the test Xiaomi 15, the pinned IPSW was downloaded to **Download**, SHA-256 verified, the iDroid **iKernel + fwprep + hyperios-panel** runtime prerelease was staged, `fwprep` built `image/root` (~21 GB), and takeover stops/reuses HyperOS services for the session: atomic KMS scanout shows the iOS Home Screen at aspect-matched 1170×2604, touch and keys work, and the relay restores the live panel calibration/demura HFC data, gamma-matched backlight, clean return and full guest-process cleanup. Renderer is software/2D; Metal/GPU, audio/radio/camera bridges and performance are not done yet. See [What works today](#what-works-today).
+> On the test Xiaomi 15, the pinned IPSW was downloaded to **Download**, SHA-256 verified, the iDroid **iKernel + fwprep + hyperios-panel + hyperios-hostlinks + guest helpers** runtime prerelease was staged, `fwprep` built `image/root` (~21 GB), and takeover stops/reuses HyperOS services for the session: atomic KMS scanout shows the iOS Home Screen at aspect-matched 1170×2604, touch and keys work, and the relay restores the live panel calibration/demura HFC data, gamma-matched backlight, clean return and full guest-process cleanup. Renderer is software/2D; the root runtime now also ships host bridges for sound, Wi-Fi/network, mobile-data status and camera, while Bluetooth/mic/haptics and Metal/GPU work remain. See [What works today](#what-works-today).
 
 ---
 

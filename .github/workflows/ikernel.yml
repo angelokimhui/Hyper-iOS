@@ -153,7 +153,7 @@ jobs:
           "$CC" -O2 -Wall -Wextra -s -o /tmp/hyperios-hostlinks \
             relay/hyperios-hostlinks.c relay/hostlinks-audio.c relay/hostlinks-net.c \
             relay/hostlinks-cellular.c relay/hostlinks-camera.c \
-            -laaudio -lcamera2ndk -lmediandk -landroid -lbinder_ndk -lm
+            -laaudio -lcamera2ndk -lmediandk -landroid -ldl -lm
           ls -lh /tmp/hyperios-panel /tmp/hyperios-hostlinks
 
       - name: Download guest helper binaries

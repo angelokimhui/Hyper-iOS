@@ -21,6 +21,7 @@
 #include <media/NdkImage.h>
 #include <media/NdkImageReader.h>
 
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
@@ -41,8 +42,15 @@
 #define MAX_SIZES 96
 #define CAMERA_MAGIC_STREAM 0
 
-extern void ABinderProcess_startThreadPool(void);
-extern void ABinderProcess_setThreadPoolMaxThreadCount(unsigned int);
+static void ensure_binder_pool(unsigned threads) {
+  void *h = dlopen("libbinder_ndk.so", RTLD_NOW | RTLD_GLOBAL);
+  if (!h) h = dlopen("/system/lib64/libbinder_ndk.so", RTLD_NOW | RTLD_GLOBAL);
+  if (!h) return;
+  void (*set_max)(unsigned int) = dlsym(h, "ABinderProcess_setThreadPoolMaxThreadCount");
+  void (*start)(void) = dlsym(h, "ABinderProcess_startThreadPool");
+  if (set_max) set_max(threads);
+  if (start) start();
+}
 
 struct SizeWH {
   int w, h;
@@ -284,6 +292,7 @@ struct CameraStream {
   float base_zoom;
   float current_zoom;
   int front;
+  int rotate180;
   ACameraManager *manager;
   ACameraDevice *device;
   ACameraCaptureSession *session;
@@ -402,7 +411,7 @@ static size_t nv12_size(int w, int h) {
   return (size_t)w * (size_t)h * 3 / 2;
 }
 
-static int convert_image(AImage *image, uint8_t *out, int tag, int64_t *ts_out) {
+static int convert_image(AImage *image, uint8_t *out, int tag, int64_t *ts_out, int rotate180) {
   int32_t w = 0, h = 0;
   if (AImage_getWidth(image, &w) != AMEDIA_OK || AImage_getHeight(image, &h) != AMEDIA_OK) return -1;
   uint8_t *y = NULL, *u = NULL, *v = NULL;
@@ -428,35 +437,33 @@ static int convert_image(AImage *image, uint8_t *out, int tag, int64_t *ts_out) 
   hl_wr64(out + 1, (uint64_t)ts);
   uint8_t *dst = out + 9;
   /* Y plane */
-  if (yr == w) {
-    memcpy(dst, y, (size_t)w * (size_t)h);
+  if (!rotate180) {
+    if (yr == w) {
+      memcpy(dst, y, (size_t)w * (size_t)h);
+    } else {
+      for (int row = 0; row < h; row++) {
+        memcpy(dst + (size_t)row * (size_t)w, y + (size_t)row * (size_t)yr, (size_t)w);
+      }
+    }
   } else {
     for (int row = 0; row < h; row++) {
-      memcpy(dst + (size_t)row * (size_t)w, y + (size_t)row * (size_t)yr, (size_t)w);
+      const uint8_t *src = y + (size_t)row * (size_t)yr;
+      uint8_t *dp = dst + (size_t)(h - 1 - row) * (size_t)w;
+      for (int x = 0; x < w; x++) dp[w - 1 - x] = src[x];
     }
   }
   /* Interleaved CbCr (NV12) after the Y plane */
   uint8_t *uv = dst + (size_t)w * (size_t)h;
   int cw = w / 2, ch = h / 2;
-  if (up == 2 && vp == 2 && ur == vr) {
-    for (int row = 0; row < ch; row++) {
-      const uint8_t *urp = u + (size_t)row * (size_t)ur;
-      const uint8_t *vrp = v + (size_t)row * (size_t)vr;
-      uint8_t *dp = uv + (size_t)row * (size_t)w;
-      for (int x = 0; x < cw; x++) {
-        dp[x * 2] = urp[x * 2];
-        dp[x * 2 + 1] = vrp[x * 2];
-      }
-    }
-  } else {
-    for (int row = 0; row < ch; row++) {
-      const uint8_t *urp = u + (size_t)row * (size_t)ur;
-      const uint8_t *vrp = v + (size_t)row * (size_t)vr;
-      uint8_t *dp = uv + (size_t)row * (size_t)w;
-      for (int x = 0; x < cw; x++) {
-        dp[x * 2] = urp[(size_t)x * (size_t)up];
-        dp[x * 2 + 1] = vrp[(size_t)x * (size_t)vp];
-      }
+  for (int row = 0; row < ch; row++) {
+    const uint8_t *urp = u + (size_t)row * (size_t)ur;
+    const uint8_t *vrp = v + (size_t)row * (size_t)vr;
+    int out_row = rotate180 ? (ch - 1 - row) : row;
+    uint8_t *dp = uv + (size_t)out_row * (size_t)w;
+    for (int x = 0; x < cw; x++) {
+      int ox = rotate180 ? (cw - 1 - x) : x;
+      dp[ox * 2] = urp[(size_t)x * (size_t)up];
+      dp[ox * 2 + 1] = vrp[(size_t)x * (size_t)vp];
     }
   }
   return 0;
@@ -521,7 +528,7 @@ static void process_preview_image(struct CameraStream *s, AImage *image) {
     pthread_mutex_unlock(&s->lock);
   }
   uint8_t *buf = is_still ? malloc(need) : take_preview_buffer(s);
-  if (buf && convert_image(image, buf, is_still ? 1 : 0, NULL) == 0) {
+  if (buf && convert_image(image, buf, is_still ? 1 : 0, NULL, s->rotate180) == 0) {
     if (is_still) enqueue_still(s, buf, need);
     else enqueue_preview(s, buf, need);
   } else {
@@ -560,7 +567,7 @@ static void *image_poller(void *arg) {
       if (AImageReader_acquireNextImage(s->still_reader, &img) == AMEDIA_OK && img) {
         size_t need = 9 + nv12_size(s->info.still_w, s->info.still_h);
         uint8_t *buf = malloc(need);
-        if (buf && convert_image(img, buf, 1, NULL) == 0) enqueue_still(s, buf, need);
+        if (buf && convert_image(img, buf, 1, NULL, s->rotate180) == 0) enqueue_still(s, buf, need);
         else free(buf);
         AImage_delete(img);
         got = 1;
@@ -960,6 +967,7 @@ static void *handle_stream_connection(void *arg) {
   }
   s->info = cams.list[idx];
   s->front = s->info.front;
+  s->rotate180 = ((s->info.orientation + 270) % 360) == 180;
   if (mode == 6) s->base_zoom = s->info.has_wide_zoom ? s->info.zoom_min : 1.0f;
   else s->base_zoom = 1.0f;
   s->current_zoom = s->base_zoom;
@@ -1157,8 +1165,7 @@ static struct CameraStream *alloc_stream(int fd, ACameraManager *manager) {
 }
 
 int hostlinks_camera_bridge(const char *socket_path) {
-  ABinderProcess_setThreadPoolMaxThreadCount(4);
-  ABinderProcess_startThreadPool();
+  ensure_binder_pool(4);
   if (!socket_path || !socket_path[0] || strlen(socket_path) >= sizeof(((struct sockaddr_un *)0)->sun_path)) {
     fprintf(stderr, "camera: invalid socket path\n");
     return 2;
@@ -1231,8 +1238,7 @@ static double effective_pixel_size_um(const struct CameraInfo *c, int w, int h) 
 }
 
 int hostlinks_camera_capabilities(const char *json_path) {
-  ABinderProcess_setThreadPoolMaxThreadCount(2);
-  ABinderProcess_startThreadPool();
+  ensure_binder_pool(2);
   if (!json_path || !json_path[0]) return 2;
   ACameraManager *manager = ACameraManager_create();
   if (!manager) {
