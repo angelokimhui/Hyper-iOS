@@ -51,6 +51,8 @@
 
 #define DRM_IOCTL_SET_CLIENT_CAP HIO_IOW(0x0d, struct drm_set_client_cap)
 #define DRM_IOCTL_SET_MASTER HIO_IO(0x1e)
+#define DRM_IOCTL_PRIME_HANDLE_TO_FD HIO_IOWR(0x2d, struct drm_prime_handle)
+#define DRM_IOCTL_MODE_GETFB2 HIO_IOWR(0xCE, struct drm_mode_fb_cmd2)
 #define DRM_IOCTL_MODE_GETRESOURCES HIO_IOWR(0xA0, struct drm_mode_card_res)
 #define DRM_IOCTL_MODE_GETENCODER HIO_IOWR(0xA6, struct drm_mode_get_encoder)
 #define DRM_IOCTL_MODE_GETCONNECTOR HIO_IOWR(0xA7, struct drm_mode_get_connector)
@@ -169,6 +171,10 @@ struct drm_mode_get_plane {
 struct drm_set_client_cap {
   uint64_t capability, value;
 };
+struct drm_prime_handle {
+  uint32_t handle, flags;
+  int32_t fd;
+};
 struct drm_mode_crtc_page_flip {
   uint32_t crtc_id, fb_id, flags, reserved;
   uint64_t user_data;
@@ -216,8 +222,10 @@ typedef struct {
   uint32_t dst_x_prop, dst_y_prop, dst_w_prop, dst_h_prop;
   uint32_t zpos_prop, alpha_prop, blend_prop, multirect_prop, rotation_prop;
   uint64_t alpha_max, blend_opaque, multirect_none, rotation_0;
-  uint64_t orig_zpos, orig_alpha, orig_blend, orig_rotation;
-  uint32_t orig_dst_x, orig_dst_w, orig_dst_h;
+  uint64_t orig_src_x, orig_src_y, orig_src_w, orig_src_h;
+  uint64_t orig_dst_x, orig_dst_y, orig_dst_w, orig_dst_h;
+  uint64_t orig_zpos, orig_alpha, orig_blend, orig_rotation, orig_multirect;
+  int has_multirect;
 } Plane;
 
 typedef struct {
@@ -225,6 +233,28 @@ typedef struct {
   uint64_t size;
   uint32_t* map;
 } KmsFb;
+
+// Demura HFC (hardware frequency/correction) layer: SDM composites the panel's demura
+// correction buffer through 1-2 "skip_blending" planes; the SDE demura block fetches its
+// HFC table from that plane, so re-applying CRTC demura properties without it leaves the
+// main demura correction disabled.
+typedef struct {
+  uint32_t plane_id;
+  uint64_t src_x, src_y, src_w, src_h;
+  uint32_t dst_x, dst_y, dst_w, dst_h;
+  uint64_t zpos, alpha, rotation, blend_op, multirect_mode;
+  int has_multirect;
+} HfcPlane;
+
+typedef struct {
+  int loaded;
+  int nplanes;
+  HfcPlane planes[2];
+  uint32_t fb_w, fb_h, pitch, format, data_size;
+  uint8_t* pixels;
+} HfcData;
+
+static HfcData g_hfc;
 
 typedef struct {
   int fd;
@@ -250,6 +280,10 @@ typedef struct {
   int front, back;
   int panel_w, panel_h;
   int display_ready;
+  uint64_t blend_skip_val;
+  int hfc_ready;
+  Plane* hfc_planes[2];
+  KmsFb hfc_fb;
 } Kms;
 
 static DProp* prop_find(DProp* p, int n, const char* name) {
@@ -801,14 +835,14 @@ static int kms_open(Kms* k) {
     q = prop_find(pprops, npp, "type"); pl.type = q ? q->val : 0;
     q = prop_find(pprops, npp, "FB_ID"); pl.fb_prop = q ? q->id : 0;
     q = prop_find(pprops, npp, "CRTC_ID"); pl.crtc_prop = q ? q->id : 0;
-    q = prop_find(pprops, npp, "SRC_X"); pl.src_x_prop = q ? q->id : 0;
-    q = prop_find(pprops, npp, "SRC_Y"); pl.src_y_prop = q ? q->id : 0;
-    q = prop_find(pprops, npp, "SRC_W"); pl.src_w_prop = q ? q->id : 0;
-    q = prop_find(pprops, npp, "SRC_H"); pl.src_h_prop = q ? q->id : 0;
-    q = prop_find(pprops, npp, "CRTC_X"); pl.dst_x_prop = q ? q->id : 0; if (q) pl.orig_dst_x = (uint32_t)q->val;
-    q = prop_find(pprops, npp, "CRTC_Y"); pl.dst_y_prop = q ? q->id : 0;
-    q = prop_find(pprops, npp, "CRTC_W"); pl.dst_w_prop = q ? q->id : 0; if (q) pl.orig_dst_w = (uint32_t)q->val;
-    q = prop_find(pprops, npp, "CRTC_H"); pl.dst_h_prop = q ? q->id : 0; if (q) pl.orig_dst_h = (uint32_t)q->val;
+    q = prop_find(pprops, npp, "SRC_X"); pl.src_x_prop = q ? q->id : 0; if (q) pl.orig_src_x = q->val;
+    q = prop_find(pprops, npp, "SRC_Y"); pl.src_y_prop = q ? q->id : 0; if (q) pl.orig_src_y = q->val;
+    q = prop_find(pprops, npp, "SRC_W"); pl.src_w_prop = q ? q->id : 0; if (q) pl.orig_src_w = q->val;
+    q = prop_find(pprops, npp, "SRC_H"); pl.src_h_prop = q ? q->id : 0; if (q) pl.orig_src_h = q->val;
+    q = prop_find(pprops, npp, "CRTC_X"); pl.dst_x_prop = q ? q->id : 0; if (q) pl.orig_dst_x = q->val;
+    q = prop_find(pprops, npp, "CRTC_Y"); pl.dst_y_prop = q ? q->id : 0; if (q) pl.orig_dst_y = q->val;
+    q = prop_find(pprops, npp, "CRTC_W"); pl.dst_w_prop = q ? q->id : 0; if (q) pl.orig_dst_w = q->val;
+    q = prop_find(pprops, npp, "CRTC_H"); pl.dst_h_prop = q ? q->id : 0; if (q) pl.orig_dst_h = q->val;
     q = prop_find(pprops, npp, "zpos"); pl.zpos_prop = q ? q->id : 0; if (q) pl.orig_zpos = q->val;
     q = prop_find(pprops, npp, "alpha");
     if (q) {
@@ -822,10 +856,14 @@ static int kms_open(Kms* k) {
       uint64_t v = 0;
       if (!prop_enum_lookup(k->fd, q->id, "opaque", &v, NULL)) v = q->val;
       pl.blend_opaque = v;
+      uint64_t skip = 0;
+      if (prop_enum_lookup(k->fd, q->id, "skip_blending", &skip, NULL)) k->blend_skip_val = skip;
     }
     q = prop_find(pprops, npp, "multirect_mode");
     if (q) {
       pl.multirect_prop = q->id;
+      pl.has_multirect = 1;
+      pl.orig_multirect = q->val;
       uint64_t v = 0;
       if (prop_enum_lookup(k->fd, q->id, "none", &v, NULL)) pl.multirect_none = v;
     }
@@ -851,6 +889,71 @@ static int kms_open(Kms* k) {
 }
 
 static void kms_close(Kms* k);
+
+// Create the relay's own HFC framebuffer from the captured snapshot and resolve the two
+// skip-blending planes (real SSPP_DMA + its SmartDMA virtual partner) on the live CRTC.
+static int kms_setup_hfc(Kms* k) {
+  if (!g_hfc.loaded || g_hfc.nplanes < 1) return 0;
+  for (int i = 0; i < g_hfc.nplanes; i++) {
+    Plane* found = NULL;
+    for (int j = 0; j < k->nplanes; j++) {
+      if (k->planes[j].id == g_hfc.planes[i].plane_id) { found = &k->planes[j]; break; }
+    }
+    if (!found) {
+      fprintf(stderr, "panel: HFC plane %u from snapshot not present; demura disabled\n", g_hfc.planes[i].plane_id);
+      return 0;
+    }
+    k->hfc_planes[i] = found;
+  }
+  struct drm_mode_create_dumb cd;
+  memset(&cd, 0, sizeof cd);
+  cd.width = g_hfc.fb_w;
+  cd.height = g_hfc.fb_h;
+  cd.bpp = 32;
+  if (xioctl(k->fd, DRM_IOCTL_MODE_CREATE_DUMB, &cd) < 0) {
+    fprintf(stderr, "panel: HFC CREATE_DUMB failed: %s\n", strerror(errno));
+    return 0;
+  }
+  struct drm_mode_map_dumb md;
+  memset(&md, 0, sizeof md);
+  md.handle = cd.handle;
+  if (xioctl(k->fd, DRM_IOCTL_MODE_MAP_DUMB, &md) < 0) {
+    fprintf(stderr, "panel: HFC MAP_DUMB failed: %s\n", strerror(errno));
+    return 0;
+  }
+  uint8_t* map = mmap(NULL, cd.size, PROT_READ | PROT_WRITE, MAP_SHARED, k->fd, md.offset);
+  if (map == MAP_FAILED) {
+    fprintf(stderr, "panel: HFC dumb mmap failed: %s\n", strerror(errno));
+    return 0;
+  }
+  memset(map, 0, cd.size);
+  size_t copy = g_hfc.pitch < cd.pitch ? g_hfc.pitch : cd.pitch;
+  for (uint32_t y = 0; y < g_hfc.fb_h; y++) {
+    memcpy(map + (size_t)y * cd.pitch, g_hfc.pixels + (size_t)y * g_hfc.pitch, copy);
+  }
+  struct drm_mode_fb_cmd2 fbc;
+  memset(&fbc, 0, sizeof fbc);
+  fbc.width = g_hfc.fb_w;
+  fbc.height = g_hfc.fb_h;
+  fbc.pixel_format = g_hfc.format;
+  fbc.handles[0] = cd.handle;
+  fbc.pitches[0] = cd.pitch;
+  if (xioctl(k->fd, DRM_IOCTL_MODE_ADDFB2, &fbc) < 0) {
+    fprintf(stderr, "panel: HFC ADDFB2 failed (format 0x%x %ux%u pitch %u->%u): %s\n", g_hfc.format, g_hfc.fb_w,
+            g_hfc.fb_h, g_hfc.pitch, cd.pitch, strerror(errno));
+    munmap(map, cd.size);
+    return 0;
+  }
+  k->hfc_fb.handle = cd.handle;
+  k->hfc_fb.fb_id = fbc.fb_id;
+  k->hfc_fb.pitch = cd.pitch;
+  k->hfc_fb.size = cd.size;
+  k->hfc_fb.map = (uint32_t*)map;
+  k->hfc_ready = 1;
+  fprintf(stderr, "panel: HFC fb=%u %ux%u format=0x%x pitch=%u (%d skip planes)\n", fbc.fb_id, g_hfc.fb_w,
+          g_hfc.fb_h, g_hfc.format, cd.pitch, g_hfc.nplanes);
+  return 1;
+}
 
 // Diagnostic/capture mode: run while HyperOS display services are still alive (read-only on
 // DRM, no master needed) and snapshot the active CRTC calibration properties to a file.
@@ -932,6 +1035,180 @@ static int save_calib(const char* path) {
   return 0;
 }
 
+static void hfc_free(void) {
+  free(g_hfc.pixels);
+  memset(&g_hfc, 0, sizeof g_hfc);
+}
+
+// Capture the panel's demura HFC layer: the skip-blending plane framebuffer (ARGB8888,
+// 256x2670 on this phone) and the exact plane rectangles/blend props from the live composer.
+static int save_hfc(const char* path) {
+  Kms kms;
+  if (!kms_open(&kms)) {
+    if (kms.fd >= 0) close(kms.fd);
+    return 1;
+  }
+  Plane* skips[2] = { NULL, NULL };
+  int ns = 0;
+  for (int i = 0; i < kms.nplanes && ns < 2; i++) {
+    Plane* pl = &kms.planes[i];
+    if (!pl->blend_prop || !kms.blend_skip_val || pl->orig_blend != kms.blend_skip_val) continue;
+    if (!pl->fb_id || !pl->orig_crtc_bound) continue;
+    skips[ns++] = pl;
+  }
+  if (ns == 0) {
+    fprintf(stderr, "panel: no active demura skip-blending plane found (is the screen on?)\n");
+    kms_close(&kms);
+    return 1;
+  }
+  if (ns == 2 && skips[0]->virt && !skips[1]->virt) {
+    Plane* t = skips[0]; skips[0] = skips[1]; skips[1] = t;
+  }
+  uint32_t fb_id = skips[0]->fb_id;
+  struct drm_mode_fb_cmd2 fb;
+  memset(&fb, 0, sizeof fb);
+  fb.fb_id = fb_id;
+  if (xioctl(kms.fd, DRM_IOCTL_MODE_GETFB2, &fb) < 0) {
+    fprintf(stderr, "panel: HFC GETFB2(%u) failed: %s\n", fb_id, strerror(errno));
+    kms_close(&kms);
+    return 1;
+  }
+  uint64_t data_size = (uint64_t)fb.pitches[0] * (uint64_t)fb.height;
+  if (fb.width == 0 || fb.height == 0 || fb.width > 4096 || fb.height > 4096 ||
+      data_size == 0 || data_size > 64u * 1024u * 1024u || !fb.handles[0]) {
+    fprintf(stderr, "panel: HFC FB %u has unexpected geometry %ux%u pitch=%u\n", fb_id, fb.width, fb.height,
+            fb.pitches[0]);
+    kms_close(&kms);
+    return 1;
+  }
+  struct drm_prime_handle ph;
+  memset(&ph, 0, sizeof ph);
+  ph.handle = fb.handles[0];
+  ph.flags = O_RDWR | O_CLOEXEC;
+  ph.fd = -1;
+  if (xioctl(kms.fd, DRM_IOCTL_PRIME_HANDLE_TO_FD, &ph) < 0 || ph.fd < 0) {
+    fprintf(stderr, "panel: HFC PRIME_HANDLE_TO_FD failed: %s\n", strerror(errno));
+    kms_close(&kms);
+    return 1;
+  }
+  void* map = mmap(NULL, (size_t)data_size, PROT_READ, MAP_SHARED, ph.fd, 0);
+  if (map == MAP_FAILED) {
+    fprintf(stderr, "panel: HFC mmap failed: %s\n", strerror(errno));
+    close(ph.fd);
+    kms_close(&kms);
+    return 1;
+  }
+  int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+  if (fd < 0) {
+    fprintf(stderr, "panel: cannot write HFC snapshot %s: %s\n", path, strerror(errno));
+    munmap(map, (size_t)data_size);
+    close(ph.fd);
+    kms_close(&kms);
+    return 1;
+  }
+  uint8_t hdr[24];
+  memcpy(hdr, "HHFC", 4);
+  put_le32(hdr + 4, 1);
+  put_le32(hdr + 8, fb.width);
+  put_le32(hdr + 12, fb.height);
+  put_le32(hdr + 16, fb.pitches[0]);
+  put_le32(hdr + 20, fb.pixel_format);
+  int ok = write_all_fd(fd, hdr, sizeof hdr);
+  uint8_t nbuf[8];
+  put_le32(nbuf, (uint32_t)ns);
+  put_le32(nbuf + 4, (uint32_t)data_size);
+  ok = ok && write_all_fd(fd, nbuf, sizeof nbuf);
+  for (int i = 0; i < ns && ok; i++) {
+    HfcPlane hp;
+    memset(&hp, 0, sizeof hp);
+    Plane* pl = skips[i];
+    hp.plane_id = pl->id;
+    hp.src_x = pl->orig_src_x; hp.src_y = pl->orig_src_y;
+    hp.src_w = pl->orig_src_w; hp.src_h = pl->orig_src_h;
+    hp.dst_x = (uint32_t)pl->orig_dst_x; hp.dst_y = (uint32_t)pl->orig_dst_y;
+    hp.dst_w = (uint32_t)pl->orig_dst_w; hp.dst_h = (uint32_t)pl->orig_dst_h;
+    hp.zpos = pl->orig_zpos; hp.alpha = pl->orig_alpha; hp.rotation = pl->orig_rotation;
+    hp.blend_op = pl->orig_blend; hp.multirect_mode = pl->orig_multirect;
+    hp.has_multirect = pl->has_multirect;
+    uint8_t eb[4 + 4 * 8 + 4 * 4 + 5 * 8];
+    memset(eb, 0, sizeof eb);
+    size_t o = 0;
+    put_le32(eb + o, hp.plane_id); o += 4;
+    put_le64(eb + o, hp.src_x); o += 8; put_le64(eb + o, hp.src_y); o += 8;
+    put_le64(eb + o, hp.src_w); o += 8; put_le64(eb + o, hp.src_h); o += 8;
+    put_le32(eb + o, hp.dst_x); o += 4; put_le32(eb + o, hp.dst_y); o += 4;
+    put_le32(eb + o, hp.dst_w); o += 4; put_le32(eb + o, hp.dst_h); o += 4;
+    put_le64(eb + o, hp.zpos); o += 8; put_le64(eb + o, hp.alpha); o += 8;
+    put_le64(eb + o, hp.rotation); o += 8; put_le64(eb + o, hp.blend_op); o += 8;
+    put_le64(eb + o, hp.has_multirect ? hp.multirect_mode : UINT64_MAX); o += 8;
+    ok = write_all_fd(fd, eb, o);
+    fprintf(stderr, "panel: HFC plane %u %s src=%llu,%llu %llux%llu dst=%ux%u+%u+%u blend=%llu multirect=%s%llu\n",
+            pl->id, pl->virt ? "virt" : "real", (unsigned long long)hp.src_x, (unsigned long long)hp.src_y,
+            (unsigned long long)(hp.src_w >> 16), (unsigned long long)(hp.src_h >> 16), hp.dst_w, hp.dst_h,
+            hp.dst_x, hp.dst_y, (unsigned long long)hp.blend_op, hp.has_multirect ? "" : "none/",
+            (unsigned long long)(hp.has_multirect ? hp.multirect_mode : 0));
+  }
+  if (ok) ok = write_all_fd(fd, map, (size_t)data_size);
+  close(fd);
+  munmap(map, (size_t)data_size);
+  close(ph.fd);
+  kms_close(&kms);
+  if (!ok) {
+    fprintf(stderr, "panel: HFC snapshot write failed: %s\n", strerror(errno));
+    return 1;
+  }
+  fprintf(stderr, "panel: HFC snapshot saved to %s (fb %ux%u pitch=%u format=0x%x, %llu bytes, %d planes)\n",
+          path, fb.width, fb.height, fb.pitches[0], fb.pixel_format, (unsigned long long)data_size, ns);
+  return 0;
+}
+
+static int hfc_load(const char* path) {
+  hfc_free();
+  uint8_t* buf = NULL;
+  size_t len = 0;
+  if (!read_file_all(path, &buf, &len)) return 0;
+  if (len < 32 || memcmp(buf, "HHFC", 4) != 0 || get_le32(buf + 4) != 1) {
+    free(buf);
+    return 0;
+  }
+  g_hfc.fb_w = get_le32(buf + 8);
+  g_hfc.fb_h = get_le32(buf + 12);
+  g_hfc.pitch = get_le32(buf + 16);
+  g_hfc.format = get_le32(buf + 20);
+  uint32_t nplanes = get_le32(buf + 24);
+  uint32_t data_size = get_le32(buf + 28);
+  size_t off = 32;
+  if (g_hfc.fb_w == 0 || g_hfc.fb_h == 0 || g_hfc.fb_w > 4096 || g_hfc.fb_h > 4096 || g_hfc.pitch < g_hfc.fb_w * 4u ||
+      !g_hfc.format || nplanes == 0 || nplanes > 2 || data_size == 0 ||
+      data_size != g_hfc.pitch * g_hfc.fb_h || data_size > 64u * 1024u * 1024u) {
+    free(buf);
+    return 0;
+  }
+  for (uint32_t i = 0; i < nplanes; i++) {
+    if (off + 4 + 4 * 8 + 4 * 4 + 5 * 8 > len) { free(buf); return 0; }
+    HfcPlane* hp = &g_hfc.planes[i];
+    memset(hp, 0, sizeof *hp);
+    hp->plane_id = get_le32(buf + off); off += 4;
+    hp->src_x = get_le64(buf + off); off += 8; hp->src_y = get_le64(buf + off); off += 8;
+    hp->src_w = get_le64(buf + off); off += 8; hp->src_h = get_le64(buf + off); off += 8;
+    hp->dst_x = get_le32(buf + off); off += 4; hp->dst_y = get_le32(buf + off); off += 4;
+    hp->dst_w = get_le32(buf + off); off += 4; hp->dst_h = get_le32(buf + off); off += 4;
+    hp->zpos = get_le64(buf + off); off += 8; hp->alpha = get_le64(buf + off); off += 8;
+    hp->rotation = get_le64(buf + off); off += 8; hp->blend_op = get_le64(buf + off); off += 8;
+    uint64_t mm = get_le64(buf + off); off += 8;
+    if (mm != UINT64_MAX) { hp->has_multirect = 1; hp->multirect_mode = mm; }
+  }
+  if (off + data_size > len) { free(buf); return 0; }
+  g_hfc.pixels = malloc(data_size);
+  if (!g_hfc.pixels) { free(buf); return 0; }
+  memcpy(g_hfc.pixels, buf + off, data_size);
+  g_hfc.data_size = data_size;
+  g_hfc.nplanes = (int)nplanes;
+  g_hfc.loaded = 1;
+  free(buf);
+  return 1;
+}
+
 static void kms_close(Kms* k) {
   if (k->mode_blob) {
     struct drm_mode_destroy_blob db;
@@ -941,6 +1218,7 @@ static void kms_close(Kms* k) {
     k->mode_blob = 0;
   }
   for (int i = 0; i < 2; i++) if (k->fb[i].handle) kms_destroy_fb(k, &k->fb[i]);
+  if (k->hfc_fb.handle) kms_destroy_fb(k, &k->hfc_fb);
   if (k->fd >= 0) close(k->fd);
   k->fd = -1;
 }
@@ -1003,6 +1281,42 @@ static void plane_props_for(Plane* pl, uint32_t crtc, uint32_t fb, uint32_t sx, 
   }
 }
 
+static int is_hfc_plane(Kms* k, Plane* p) {
+  if (!k->hfc_ready) return 0;
+  for (int i = 0; i < g_hfc.nplanes; i++) {
+    if (k->hfc_planes[i] == p) return 1;
+  }
+  return 0;
+}
+
+static int append_hfc_planes(Kms* k, AtomicArrays* a) {
+  if (!k->hfc_ready) return 1;
+  for (int i = 0; i < g_hfc.nplanes; i++) {
+    Plane* pl = k->hfc_planes[i];
+    HfcPlane* hp = &g_hfc.planes[i];
+    if (!pl) return 0;
+    PairList l;
+    memset(&l, 0, sizeof l);
+    pl_add(&l, pl->fb_prop, k->hfc_fb.fb_id);
+    pl_add(&l, pl->crtc_prop, k->crtc);
+    pl_add(&l, pl->src_x_prop, hp->src_x);
+    pl_add(&l, pl->src_y_prop, hp->src_y);
+    pl_add(&l, pl->src_w_prop, hp->src_w);
+    pl_add(&l, pl->src_h_prop, hp->src_h);
+    pl_add(&l, pl->dst_x_prop, hp->dst_x);
+    pl_add(&l, pl->dst_y_prop, hp->dst_y);
+    pl_add(&l, pl->dst_w_prop, hp->dst_w);
+    pl_add(&l, pl->dst_h_prop, hp->dst_h);
+    if (pl->zpos_prop) pl_add(&l, pl->zpos_prop, hp->zpos);
+    if (pl->alpha_prop) pl_add(&l, pl->alpha_prop, hp->alpha);
+    if (pl->rotation_prop) pl_add(&l, pl->rotation_prop, hp->rotation);
+    if (pl->blend_prop) pl_add(&l, pl->blend_prop, hp->blend_op);
+    if (pl->multirect_prop && hp->has_multirect) pl_add(&l, pl->multirect_prop, hp->multirect_mode);
+    if (!aa_obj(a, pl->id, l.n, l.props, l.vals)) return 0;
+  }
+  return 1;
+}
+
 static int atomic_ioctl(Kms* k, AtomicArrays* a, uint32_t flags) {
   struct drm_mode_atomic at;
   memset(&at, 0, sizeof at);
@@ -1047,9 +1361,10 @@ static int build_combined(Kms* k, Plane* left, Plane* right, int split, int zpos
                     (uint32_t)k->panel_h, 0, 0, &pl);
     if (!aa_obj(a, left->id, pl.n, pl.props, pl.vals)) return 0;
   }
+  if (!append_hfc_planes(k, a)) return 0;
   for (int i = 0; i < k->nplanes; i++) {
     Plane* o = &k->planes[i];
-    if (o == left || (split && o == right)) continue;
+    if (o == left || (split && o == right) || is_hfc_plane(k, o)) continue;
     if (!o->orig_crtc_bound) continue;
     uint32_t p[2] = { o->fb_prop, o->crtc_prop };
     uint64_t v[2] = { 0, 0 };
@@ -1067,7 +1382,7 @@ static int build_reset(Kms* k, Plane* left, Plane* right, int split, AtomicArray
   if (!aa_obj(a, k->crtc, 2, rp, rv)) return 0;
   for (int i = 0; i < k->nplanes; i++) {
     Plane* o = &k->planes[i];
-    int involved = o->orig_crtc_bound || o == left || (split && o == right);
+    int involved = o->orig_crtc_bound || o == left || (split && o == right) || is_hfc_plane(k, o);
     if (!involved) continue;
     uint32_t p[2] = { o->fb_prop, o->crtc_prop };
     uint64_t v[2] = { 0, 0 };
@@ -1095,7 +1410,8 @@ static int build_mode_only(Kms* k, uint32_t blob, int include_cp, AtomicArrays* 
   return aa_obj(a, k->crtc, rn, rp, rv);
 }
 
-static int build_attach(Kms* k, Plane* left, Plane* right, int split, int zpos_right, uint32_t fb, AtomicArrays* a) {
+static int build_attach(Kms* k, Plane* left, Plane* right, int split, int zpos_right, uint32_t fb, int include_cp,
+                        AtomicArrays* a) {
   aa_reset(a);
   PairList pl;
   if (split && right) {
@@ -1109,6 +1425,19 @@ static int build_attach(Kms* k, Plane* left, Plane* right, int split, int zpos_r
     plane_props_for(left, k->crtc, fb, 0, (uint32_t)k->panel_w, 0, (uint32_t)k->panel_w, (uint32_t)k->panel_w,
                     (uint32_t)k->panel_h, 0, 0, &pl);
     if (!aa_obj(a, left->id, pl.n, pl.props, pl.vals)) return 0;
+  }
+  if (!append_hfc_planes(k, a)) return 0;
+  // Apply the panel calibration (demura + colour blocks) in the same commit that attaches
+  // the skip-blending HFC planes: SDE builds its skip_blend_planes map from this commit first,
+  // then applies demura properties, validating the HFC plane geometry against the blob.
+  if (include_cp && k->nsaved_cp > 0) {
+    uint32_t rp[64]; uint64_t rv[64]; int rn = 0;
+    for (int i = 0; i < k->nsaved_cp && rn < 64; i++) {
+      rp[rn] = k->saved_cp[i].id;
+      rv[rn] = k->saved_cp[i].val;
+      rn++;
+    }
+    if (!aa_obj(a, k->crtc, rn, rp, rv)) return 0;
   }
   return 1;
 }
@@ -1187,8 +1516,9 @@ static int kms_modeset(Kms* k) {
     return 0;
   }
   k->mode_blob = cb.blob_id;
-  fprintf(stderr, "panel: KMS connector=%u crtc=%u mode=\"%s\" %dx%d@%u planes=%d calib_props=%d\n", k->conn, k->crtc,
-          k->mode.name, k->panel_w, k->panel_h, k->mode.vrefresh, k->nplanes, k->nsaved_cp);
+  fprintf(stderr, "panel: KMS connector=%u crtc=%u mode=\"%s\" %dx%d@%u planes=%d calib_props=%d hfc=%s\n", k->conn,
+          k->crtc, k->mode.name, k->panel_w, k->panel_h, k->mode.vrefresh, k->nplanes, k->nsaved_cp,
+          k->hfc_ready ? "yes" : "no");
   for (int i = 0; i < k->nsaved_cp; i++) {
     fprintf(stderr, "panel: calib %s=%llu\n", k->saved_cp[i].name, (unsigned long long)k->saved_cp[i].val);
   }
@@ -1218,43 +1548,44 @@ static int kms_modeset(Kms* k) {
                 c.left->id, c.right ? c.right->id : 0, strerror(errno));
         continue;
       }
-      // Activate the mode before attaching planes. Include the saved panel calibration
-      // (demura/colour) properties so SDE reloads those LUTs; fall back to a plain mode set
-      // if the kernel rejects one of them.
-      int cp_mode = k->nsaved_cp > 0;
-      build_mode_only(k, k->mode_blob, cp_mode, &a);
-      if (atomic_ioctl(k, &a, DRM_MODE_ATOMIC_TEST_ONLY | DRM_MODE_ATOMIC_ALLOW_MODESET) != 0) {
-        if (cp_mode) {
-          fprintf(stderr, "panel: mode-only with calib props TEST_ONLY failed: %s; retrying without\n", strerror(errno));
-          cp_mode = 0;
-          build_mode_only(k, k->mode_blob, 0, &a);
-        }
-        if (atomic_ioctl(k, &a, DRM_MODE_ATOMIC_TEST_ONLY | DRM_MODE_ATOMIC_ALLOW_MODESET) != 0) {
-          fprintf(stderr, "panel: candidate %s L=%u R=%u: mode-only TEST_ONLY failed: %s\n", c.split ? "split" : "single",
-                  c.left->id, c.right ? c.right->id : 0, strerror(errno));
-          continue;
-        }
-      }
-      if (atomic_ioctl(k, &a, DRM_MODE_ATOMIC_ALLOW_MODESET) != 0) {
-        fprintf(stderr, "panel: candidate %s L=%u R=%u: mode-only commit failed: %s\n", c.split ? "split" : "single",
+      // Activate the mode without color-processing/demura properties first: the HFC skip
+      // planes are not attached yet, so demura cannot be armed in this commit.
+      build_mode_only(k, k->mode_blob, 0, &a);
+      if (atomic_ioctl(k, &a, DRM_MODE_ATOMIC_TEST_ONLY | DRM_MODE_ATOMIC_ALLOW_MODESET) != 0 ||
+          atomic_ioctl(k, &a, DRM_MODE_ATOMIC_ALLOW_MODESET) != 0) {
+        fprintf(stderr, "panel: candidate %s L=%u R=%u: mode-only failed: %s\n", c.split ? "split" : "single",
                 c.left->id, c.right ? c.right->id : 0, strerror(errno));
         continue;
       }
-      fprintf(stderr, "panel: mode-only committed (calib=%s)\n", cp_mode ? "yes" : "no");
-      // Attach the plane(s) on the active mode.
-      build_attach(k, c.left, c.right, c.split, c.zpos_right, k->fb[0].fb_id, &a);
+      fprintf(stderr, "panel: mode-only committed\n");
+      // Attach main split planes + HFC skip planes + calibration properties in one commit
+      // so SDE sees the valid skip_blend_planes map when it applies demura.
+      int cp_mode = k->nsaved_cp > 0;
+      build_attach(k, c.left, c.right, c.split, c.zpos_right, k->fb[0].fb_id, cp_mode, &a);
       if (atomic_ioctl(k, &a, DRM_MODE_ATOMIC_TEST_ONLY) != 0) {
-        fprintf(stderr, "panel: candidate %s L=%u R=%u zr=%d: attach TEST_ONLY failed: %s\n",
-                c.split ? "split" : "single", c.left->id, c.right ? c.right->id : 0, c.zpos_right, strerror(errno));
-        continue;
+        int attach_err = errno;
+        if (cp_mode) {
+          fprintf(stderr, "panel: attach with calib props TEST_ONLY failed: %s; retrying without calibration\n",
+                  strerror(attach_err));
+          cp_mode = 0;
+          build_attach(k, c.left, c.right, c.split, c.zpos_right, k->fb[0].fb_id, 0, &a);
+          if (atomic_ioctl(k, &a, DRM_MODE_ATOMIC_TEST_ONLY) == 0) attach_err = 0;
+        }
+        if (attach_err != 0) {
+          fprintf(stderr, "panel: candidate %s L=%u R=%u zr=%d: attach TEST_ONLY failed: %s\n",
+                  c.split ? "split" : "single", c.left->id, c.right ? c.right->id : 0, c.zpos_right,
+                  strerror(attach_err));
+          continue;
+        }
       }
       if (atomic_ioctl(k, &a, 0) != 0) {
         fprintf(stderr, "panel: candidate %s L=%u R=%u zr=%d: attach commit failed: %s\n",
                 c.split ? "split" : "single", c.left->id, c.right ? c.right->id : 0, c.zpos_right, strerror(errno));
         continue;
       }
-      fprintf(stderr, "panel: modeset ok (%s L=%u R=%u zr=%d)\n", c.split ? "split" : "single", c.left->id,
-              c.right ? c.right->id : 0, c.zpos_right);
+      fprintf(stderr, "panel: modeset ok (%s L=%u R=%u zr=%d calib=%s hfc=%s)\n", c.split ? "split" : "single",
+              c.left->id, c.right ? c.right->id : 0, c.zpos_right, cp_mode ? "yes" : "no",
+              k->hfc_ready ? "yes" : "no");
       k->left = c.left;
       k->right = c.right;
       k->split = c.split;
@@ -1306,9 +1637,10 @@ static int kms_test_only_check(Kms* k) {
           k->crtc, k->mode.name, k->panel_w, k->panel_h, k->mode.vrefresh, k->nplanes);
   for (int i = 0; i < k->nplanes; i++) {
     Plane* p = &k->planes[i];
-    fprintf(stderr, "check: plane %u type=%llu virt=%d pipe=%d orig_crtc=%d orig_dst=%ux%u+%u+%u\n", p->id,
-            (unsigned long long)p->type, p->virt, p->pipe_idx, p->orig_crtc_bound, p->orig_dst_w, p->orig_dst_h,
-            p->orig_dst_x, 0);
+    fprintf(stderr, "check: plane %u type=%llu virt=%d pipe=%d orig_crtc=%d orig_dst=%llux%llu+%llu+%llu\n", p->id,
+            (unsigned long long)p->type, p->virt, p->pipe_idx, p->orig_crtc_bound,
+            (unsigned long long)p->orig_dst_w, (unsigned long long)p->orig_dst_h,
+            (unsigned long long)p->orig_dst_x, (unsigned long long)p->orig_dst_y);
   }
   Candidate cands[96];
   int nc = build_candidates(k, cands, 96);
@@ -1810,6 +2142,9 @@ static int run_relay(const char* stage, int port, int connect_timeout_ms) {
     if (kms.fd >= 0) close(kms.fd);
     return 10;
   }
+  if (g_hfc.loaded && !kms_setup_hfc(&kms)) {
+    fprintf(stderr, "panel: warning: HFC/demura plane setup failed; continuing without demura\n");
+  }
   if (!kms_modeset(&kms)) {
     fprintf(stderr, "panel: display takeover failed; exiting so HyperOS can be restored\n");
     kms_close(&kms);
@@ -1817,8 +2152,9 @@ static int run_relay(const char* stage, int port, int connect_timeout_ms) {
   }
   backlight_init();
   if (g_backlight_max) {
-    backlight_set_pct(60);
-    fprintf(stderr, "panel: backlight %s max=%d set to 60%%\n", g_backlight_dir, g_backlight_max);
+    backlight_set_pct(30);
+    fprintf(stderr, "panel: backlight %s max=%d initial=30%% (IDPW slider follows gamma 2.0)\n",
+            g_backlight_dir, g_backlight_max);
   } else {
     fprintf(stderr, "panel: warning: no /sys/class/backlight device found\n");
   }
@@ -1895,14 +2231,29 @@ static int run_relay(const char* stage, int port, int connect_timeout_ms) {
         fprintf(stderr, "panel: %llu frames shown (seq=%u)\n", (unsigned long long)frames, c);
       }
     } else if (magic == PL_MAGIC_POWER) {
-      // IDPW: a = panel on, b = refresh Hz, c = brightness fraction (0..65536).
+      // IDPW: a = panel on, b = refresh Hz, c = CoreBrightness slider + 1 (0 unavailable,
+      // otherwise 1..65537 => slider 0..65536). HyperOS/Android map its brightness slider
+      // through a roughly 1.8-2.0 gamma curve to backlight; use slider^2 mapped to sysfs and
+      // keep a small minimum matching HyperOS (~7-8/8191) instead of the old 5% floor.
       if (a == 0) {
         backlight_set_pct(0);
-      } else {
-        int pct = (int)(((uint64_t)c * 100u + 32768u) / 65536u);
-        if (pct < 5) pct = 5;
-        if (pct > 100) pct = 100;
-        backlight_set_pct(pct);
+      } else if (c != 0) {
+        uint32_t s = c - 1u;
+        if (s > 65536u) s = 65536u;
+        if (g_backlight_max) {
+          uint64_t v = ((uint64_t)g_backlight_max * (uint64_t)s * (uint64_t)s + (1ULL << 31)) >> 32;
+          if (v < 8) v = 8;
+          if (v > (uint64_t)g_backlight_max) v = (uint64_t)g_backlight_max;
+          char path[320], buf[32];
+          snprintf(path, sizeof path, "%s/brightness", g_backlight_dir);
+          int fd = open(path, O_WRONLY | O_CLOEXEC);
+          if (fd >= 0) {
+            int n = snprintf(buf, sizeof buf, "%llu\n", (unsigned long long)v);
+            ssize_t ig = write(fd, buf, (size_t)n);
+            (void)ig;
+            close(fd);
+          }
+        }
       }
     }
     // Other server messages (IDSR, IDKL, IDGL, ...) are 16 bytes; no payload.
@@ -1919,7 +2270,9 @@ static int run_relay(const char* stage, int port, int connect_timeout_ms) {
 int main(int argc, char** argv) {
   const char* stage = "/data/local/tmp/hyperios";
   const char* save_calib_path = NULL;
+  const char* save_hfc_path = NULL;
   const char* calib_path = NULL;
+  const char* hfc_path = NULL;
   int port = 27042;
   int check = 0;
   int connect_timeout_ms = 180000;
@@ -1929,14 +2282,19 @@ int main(int argc, char** argv) {
     else if (!strcmp(argv[i], "--connect-timeout") && i + 1 < argc) connect_timeout_ms = atoi(argv[++i]) * 1000;
     else if (!strcmp(argv[i], "--check")) check = 1;
     else if (!strcmp(argv[i], "--save-calib") && i + 1 < argc) save_calib_path = argv[++i];
+    else if (!strcmp(argv[i], "--save-hfc") && i + 1 < argc) save_hfc_path = argv[++i];
     else if (!strcmp(argv[i], "--calib") && i + 1 < argc) calib_path = argv[++i];
+    else if (!strcmp(argv[i], "--hfc") && i + 1 < argc) hfc_path = argv[++i];
     else {
-      fprintf(stderr, "usage: %s [--stage DIR] [--port N] [--connect-timeout SEC] [--calib FILE] [--check] [--save-calib FILE]\n", argv[0]);
+      fprintf(stderr, "usage: %s [--stage DIR] [--port N] [--connect-timeout SEC] [--calib FILE] [--hfc FILE] [--check] [--save-calib FILE] [--save-hfc FILE]\n", argv[0]);
       return 2;
     }
   }
-  if (save_calib_path) {
-    return save_calib(save_calib_path);
+  if (save_calib_path || save_hfc_path) {
+    int rc = 0;
+    if (save_calib_path && save_calib(save_calib_path) != 0) rc = 1;
+    if (save_hfc_path && save_hfc(save_hfc_path) != 0) rc = 1;
+    return rc;
   }
   if (port <= 0 || port > 65535) {
     fprintf(stderr, "panel: invalid port\n");
@@ -1957,7 +2315,16 @@ int main(int argc, char** argv) {
       fprintf(stderr, "panel: warning: no usable calibration in %s; using live CRTC props\n", calib_path);
     }
   }
+  if (hfc_path) {
+    if (hfc_load(hfc_path)) {
+      fprintf(stderr, "panel: loaded HFC snapshot %s (%ux%u, %u planes)\n", hfc_path, g_hfc.fb_w, g_hfc.fb_h,
+              (unsigned)g_hfc.nplanes);
+    } else {
+      fprintf(stderr, "panel: warning: no usable HFC snapshot in %s; demura may stay off\n", hfc_path);
+    }
+  }
   int rc = run_relay(stage, port, connect_timeout_ms);
   calib_free();
+  hfc_free();
   return rc;
 }

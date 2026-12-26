@@ -138,7 +138,7 @@ stop_ikernel() {
     wait "$IK_LAUNCH_PID" 2>/dev/null || true
     IK_LAUNCH_PID=""
   fi
-  rm -f "$STAGE/logs/session.pid" "$STAGE/logs/calib.bin" 2>/dev/null || true
+  rm -f "$STAGE/logs/session.pid" "$STAGE/logs/calib.bin" "$STAGE/logs/hfc.bin" 2>/dev/null || true
 }
 
 # Start composer -> SurfaceFlinger -> zygote and wait for ActivityManager. Used by both the
@@ -321,14 +321,19 @@ cmd_run() {
   IK_LAUNCH_PID=$!
   sleep 3
 
-  # Snapshot the active CRTC calibration (OLED demura LUTs, IGC/GC/gamut/SPR) while HyperOS
-  # display services are still alive. The relay re-applies these in its activation commit so
-  # the panel keeps its factory burn-in/mura compensation and colour calibration.
-  log "capturing panel calibration snapshot"
-  if "$STAGE/bin/hyperios-panel" --save-calib "$STAGE/logs/calib.bin" >> "$PANEL_LOG" 2>&1; then
-    log "calibration snapshot captured ($STAGE/logs/calib.bin)"
+  # Snapshot the active CRTC calibration (OLED demura LUTs, IGC/GC/gamut/SPR) and the
+  # skip-blending demura HFC plane framebuffer while HyperOS display services are still alive.
+  # The relay re-applies both in its activation commit so the panel keeps its factory
+  # burn-in/mura compensation and colour calibration.
+  log "capturing panel calibration + demura HFC snapshot"
+  if "$STAGE/bin/hyperios-panel" --save-calib "$STAGE/logs/calib.bin" --save-hfc "$STAGE/logs/hfc.bin" >> "$PANEL_LOG" 2>&1; then
+    if [ -s "$STAGE/logs/calib.bin" ] && [ -s "$STAGE/logs/hfc.bin" ]; then
+      log "calibration + HFC snapshot captured ($STAGE/logs/calib.bin, $STAGE/logs/hfc.bin)"
+    else
+      log "warning: only part of the calibration/HFC snapshot was captured"
+    fi
   else
-    log "warning: calibration snapshot failed; relay will try live CRTC properties"
+    log "warning: calibration/HFC snapshot failed; relay will fall back without demura"
   fi
 
   # Stop framework and display owners. composer holds DRM master on this phone, so it must stop
@@ -371,7 +376,10 @@ cmd_run() {
   _port=$(config_get panel_port 27042)
   case "$_port" in ''|*[!0-9]*) _port=27042 ;; esac
   log "starting panel relay (port $_port)"
-  if [ -s "$STAGE/logs/calib.bin" ]; then
+  if [ -s "$STAGE/logs/calib.bin" ] && [ -s "$STAGE/logs/hfc.bin" ]; then
+    "$STAGE/bin/hyperios-panel" --stage "$STAGE" --port "$_port" --connect-timeout 180 \
+      --calib "$STAGE/logs/calib.bin" --hfc "$STAGE/logs/hfc.bin" >> "$PANEL_LOG" 2>&1 &
+  elif [ -s "$STAGE/logs/calib.bin" ]; then
     "$STAGE/bin/hyperios-panel" --stage "$STAGE" --port "$_port" --connect-timeout 180 \
       --calib "$STAGE/logs/calib.bin" >> "$PANEL_LOG" 2>&1 &
   else
