@@ -115,6 +115,7 @@ wifi_socket=""
 battery_socket=""
 torch_socket=""
 guest_program="/sbin/launchd"
+takeover="0"
 
 if [ -f "$CONF" ]; then
   while IFS= read -r line || [ -n "$line" ]; do
@@ -146,6 +147,7 @@ if [ -f "$CONF" ]; then
       battery_socket) battery_socket=$val ;;
       torch_socket) torch_socket=$val ;;
       guest_program) guest_program=$val ;;
+      takeover) takeover=$val ;;
       *) refuse "unknown config key in $CONF: $key" ;;
     esac
   done < "$CONF"
@@ -163,6 +165,7 @@ fi
 
 case "$home_cores" in 0|1) ;; *) refuse "home_cores must be 0 or 1" ;; esac
 case "$dynamic_island" in activities|always) ;; *) refuse "dynamic_island must be activities or always" ;; esac
+case "$takeover" in 0|1) ;; *) refuse "takeover must be 0 or 1" ;; esac
 case "$guest_program" in /*) ;; *) refuse "guest_program must be an absolute guest path" ;; esac
 [ -n "$phone_display" ] || refuse "phone_display must not be empty"
 

@@ -205,6 +205,13 @@ check_contains "launcher command has stage root" "$RT_STAGE/image/root" "$out"
 check_contains "launcher command has display flag" "--phone-display" "$out"
 check_contains "launcher command has display" "1170x2532@3" "$out"
 check_contains "launcher command has launchd" "/sbin/launchd" "$out"
+printf 'takeover=1\n' >> "$RT_STAGE/config/ikernel.conf"
+out=$(HYPERIOS_STAGE="$RT_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$RT_STAGE/bin/hyperios-launch" --stage "$RT_STAGE" --print 2>&1); rc=$?
+check_eq "launcher --print accepts takeover key" "0" "$rc"
+case "$out" in
+  *takeover*) not_ok "takeover key is not passed to ikernel" ;;
+  *) ok "takeover key is not passed to ikernel" ;;
+esac
 out=$(HYPERIOS_STAGE="$RT_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$CTL" check 2>&1); rc=$?
 check_contains "check runtime passes after image prep" "check runtime=pass" "$out"
 check_contains "check image passes after image prep" "check image=pass" "$out"
@@ -236,6 +243,27 @@ out=$(HYPERIOS_STAGE="$TMP/stage-runtime-symlink" HYPERIOS_ALLOW_CUSTOM_STAGE=1 
 check_eq "symlink archive refused" "2" "$rc"
 check_contains "symlink archive names non-regular entry" "non-regular entries" "$out"
 
+# Panel relay may ship in a runtime package; it is hash-checked and staged in bin.
+RT_PANEL="$TMP/runtime-panel"
+make_runtime_pkg "$RT_PANEL" "test-panel-1"
+printf '#!/bin/sh\necho fake panel relay\n' > "$RT_PANEL/bin/hyperios-panel"
+chmod +x "$RT_PANEL/bin/hyperios-panel"
+panel_sha=$(sha256_file "$RT_PANEL/bin/hyperios-panel")
+printf 'panel_sha256=%s\n' "$panel_sha" >> "$RT_PANEL/runtime.manifest"
+PANEL_STAGE="$TMP/stage-runtime-panel"
+out=$(HYPERIOS_STAGE="$PANEL_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$CTL" install-runtime "$RT_PANEL" 2>&1); rc=$?
+check_eq "panel runtime install succeeds" "0" "$rc"
+check_contains "panel runtime reports relay installed" "panel_relay=installed" "$out"
+check_eq "panel relay staged executable in bin" "yes" "$(if [ -x "$PANEL_STAGE/bin/hyperios-panel" ]; then echo yes; else echo no; fi)"
+RT_PANEL_BAD="$TMP/runtime-panel-bad"
+make_runtime_pkg "$RT_PANEL_BAD" "test-panel-bad"
+printf '#!/bin/sh\necho fake panel relay\n' > "$RT_PANEL_BAD/bin/hyperios-panel"
+chmod +x "$RT_PANEL_BAD/bin/hyperios-panel"
+printf 'panel_sha256=0000000000000000000000000000000000000000000000000000000000000000\n' >> "$RT_PANEL_BAD/runtime.manifest"
+out=$(HYPERIOS_STAGE="$TMP/stage-runtime-panel-bad" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$CTL" install-runtime "$RT_PANEL_BAD" 2>&1); rc=$?
+check_eq "bad panel hash refused" "2" "$rc"
+check_contains "bad panel hash names mismatch" "bin/hyperios-panel sha256 mismatch" "$out"
+
 mkdir -p "$TMP/traversal-src/sub"
 printf 'escape\n' > "$TMP/traversal-src/escape.txt"
 tar -czPf "$TMP/runtime-traversal.tgz" -C "$TMP/traversal-src/sub" ../escape.txt
@@ -249,7 +277,8 @@ out=$(HYPERIOS_STAGE="$CFG_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$CTL" config
 check_eq "config-get defaults succeeds" "0" "$rc"
 check_contains "config-get marks defaults" "source=defaults" "$out"
 check_contains "config-get has display default" "phone_display=1170x2532@3" "$out"
-out=$(HYPERIOS_STAGE="$CFG_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$CTL" config-set phone_display=1200x2670@2 dynamic_island=always home_cores=0 gpu="$CFG_STAGE/logs/gpu.sock" 2>&1); rc=$?
+check_contains "config-get has takeover default hosted" "takeover=0" "$out"
+out=$(HYPERIOS_STAGE="$CFG_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$CTL" config-set phone_display=1200x2670@2 dynamic_island=always home_cores=0 takeover=1 gpu="$CFG_STAGE/logs/gpu.sock" 2>&1); rc=$?
 check_eq "config-set succeeds" "0" "$rc"
 check_contains "config-set reports update" "config=updated" "$out"
 out=$(HYPERIOS_STAGE="$CFG_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$CTL" config-get 2>&1); rc=$?
@@ -257,6 +286,7 @@ check_contains "config-get marks file" "source=file" "$out"
 check_contains "config-set persisted display" "phone_display=1200x2670@2" "$out"
 check_contains "config-set persisted dynamic_island" "dynamic_island=always" "$out"
 check_contains "config-set persisted home_cores" "home_cores=0" "$out"
+check_contains "config-set persisted takeover" "takeover=1" "$out"
 check_eq "config-set writes only stage config" "yes" "$(if [ -f "$CFG_STAGE/config/ikernel.conf" ]; then echo yes; else echo no; fi)"
 out=$(HYPERIOS_STAGE="$CFG_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$CTL" config-set bad_key=1 2>&1); rc=$?
 check_eq "config-set refuses unknown key" "2" "$rc"
@@ -264,6 +294,9 @@ out=$(HYPERIOS_STAGE="$CFG_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$CTL" config
 check_eq "config-set refuses whitespace value" "2" "$rc"
 out=$(HYPERIOS_STAGE="$CFG_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$CTL" config-set dynamic_island=maybe 2>&1); rc=$?
 check_eq "config-set refuses bad enum" "2" "$rc"
+out=$(HYPERIOS_STAGE="$CFG_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$CTL" config-set takeover=maybe 2>&1); rc=$?
+check_eq "config-set refuses bad takeover value" "2" "$rc"
+check_contains "config-set explains takeover value" "takeover must be 0 or 1" "$out"
 out=$(HYPERIOS_STAGE="$CFG_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$CTL" config-set 2>&1); rc=$?
 check_eq "config-set needs key=value" "2" "$rc"
 check_eq "config-set refused writes did not corrupt file" "yes" "$(if grep -q '^phone_display=1200x2670@2$' "$CFG_STAGE/config/ikernel.conf"; then echo yes; else echo no; fi)"
@@ -369,7 +402,24 @@ check_eq "init-image --reset succeeds" "0" "$rc"
 check_eq "init-image --reset rebuilt root" "absent" "$(if [ -e "$IMG_STAGE/image/root/sentinel" ]; then echo present; else echo absent; fi)"
 check_eq "IPSW in downloads/cache untouched after reset" "yes" "$(if [ -f "$FAKE_IPSW" ]; then echo yes; else echo no; fi)"
 
-# 17. Policy lint passes on the tree.
+# 17. Takeover supervisor script: help, inactive status, path/command refusals (no device access).
+TKO="$ROOT/scripts/hyperios-takeover.sh"
+out=$(sh "$TKO" --help 2>&1); rc=$?
+check_eq "takeover help succeeds" "0" "$rc"
+check_contains "takeover help names reboot recovery" "reboot always restores" "$out"
+out=$(HYPERIOS_STAGE="$TMP/stage-takeover" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$TKO" status 2>&1); rc=$?
+check_eq "takeover status inactive succeeds" "0" "$rc"
+check_contains "takeover status reports inactive" "takeover=inactive" "$out"
+out=$(HYPERIOS_STAGE=/system HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$TKO" status 2>&1); rc=$?
+check_eq "takeover refuses system stage" "2" "$rc"
+check_contains "takeover explains unsafe stage" "may not point at a system" "$out"
+out=$(HYPERIOS_STAGE="$TMP/stage-takeover" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$TKO" bogus 2>&1); rc=$?
+check_eq "takeover refuses unknown command" "2" "$rc"
+out=$(sh "$TKO" version 2>&1); rc=$?
+check_eq "takeover version succeeds" "0" "$rc"
+check_contains "takeover version text" "hyperios-takeover version=" "$out"
+
+# 18. Policy lint passes on the tree.
 out=$(sh "$ROOT/scripts/check-policy.sh" 2>&1); rc=$?
 check_eq "policy lint passes" "0" "$rc"
 

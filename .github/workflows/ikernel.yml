@@ -102,6 +102,14 @@ jobs:
           file build/android/fwprep
           ls -lh build/android/fwprep
 
+      - name: Build Hyper iOS panel relay (arm64 Android)
+        run: |
+          set -eu
+          CC=$(echo "$ANDROID_NDK"/toolchains/llvm/prebuilt/*/bin/aarch64-linux-android33-clang)
+          test -x "$CC"
+          "$CC" -O2 -Wall -Wextra -s -o /tmp/hyperios-panel relay/hyperios-panel.c
+          ls -lh /tmp/hyperios-panel
+
       - name: Package stage runtime
         env:
           IDROID_REF: ${{ inputs.ref }}
@@ -114,9 +122,11 @@ jobs:
           mkdir -p "$PKG/bin" dist
           cp /tmp/idroid/build/android/ikernel "$PKG/bin/ikernel"
           cp /tmp/idroid/build/android/fwprep "$PKG/bin/fwprep"
+          cp /tmp/hyperios-panel "$PKG/bin/hyperios-panel"
           cp /tmp/idroid/LICENSE "$PKG/LICENSE.ikernel"
           sha=$(sha256sum "$PKG/bin/ikernel" | awk '{print $1}')
           fwsha=$(sha256sum "$PKG/bin/fwprep" | awk '{print $1}')
+          psha=$(sha256sum "$PKG/bin/hyperios-panel" | awk '{print $1}')
           cat > "$PKG/SOURCE.txt" <<EOF
           iDroid iKernel + fwprep (GPL-3.0-or-later), built for Hyper iOS from upstream source.
           Repository: https://github.com/tiann/iDroid
@@ -124,7 +134,8 @@ jobs:
           Commit: $IDROID_COMMIT
           License: GPL-3.0-or-later; see LICENSE.ikernel and the upstream source at the commit above.
           Build: Android NDK $NDK_VERSION, arm64-v8a, android-33; ikernel RelWithDebInfo stripped with llvm-strip; fwprep android arm64 cgo (LZFSE/zlib).
-          This package contains no Apple, Xiaomi or Qualcomm firmware or binaries other than iDroid's iKernel and fwprep.
+          hyperios-panel (MIT) is Hyper iOS's root-side KMS/evdev panel relay built from relay/hyperios-panel.c in the Hyper-iOS repository.
+          This package contains no Apple, Xiaomi or Qualcomm firmware or binaries other than iDroid's iKernel/fwprep and Hyper iOS's relay.
           EOF
           cat > "$PKG/runtime.manifest" <<EOF
           runtime_format=1
@@ -136,10 +147,11 @@ jobs:
           arch=arm64
           sha256=$sha
           fwprep_sha256=$fwsha
+          panel_sha256=$psha
           license=GPL-3.0-or-later
           EOF
           tar -czf "dist/hyper-ios-ikernel-${SAFE_REF}.tar.gz" -C "$PKG" \
-            runtime.manifest SOURCE.txt LICENSE.ikernel bin/ikernel bin/fwprep
+            runtime.manifest SOURCE.txt LICENSE.ikernel bin/ikernel bin/fwprep bin/hyperios-panel
           (cd dist && sha256sum "hyper-ios-ikernel-${SAFE_REF}.tar.gz" > "hyper-ios-ikernel-${SAFE_REF}.tar.gz.sha256")
           ls -lh dist
           cat "dist/hyper-ios-ikernel-${SAFE_REF}.tar.gz.sha256"

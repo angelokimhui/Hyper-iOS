@@ -146,6 +146,7 @@ public class MainActivity extends Activity {
     private final LinkedHashMap<String, EditText> configFields = new LinkedHashMap<>();
     private Segmented segDynamicIsland;
     private Segmented segHomeCores;
+    private Segmented segTakeover;
     private Segmented segTheme;
     private TextView configStatus;
     private Button saveConfigButton;
@@ -214,7 +215,7 @@ public class MainActivity extends Activity {
         if (!last.isEmpty()) {
             setTerminal("$ sh hyperios-ctl.sh probe\n\n" + last);
         } else {
-            setTerminal("Hyper iOS 0.4.0\n"
+            setTerminal("Hyper iOS 0.5.0\n"
                     + "Xiaomi 15 · dada · SM8750\n"
                     + "Locked bootloader / temporary root\n\n"
                     + "Nothing is running yet.\n"
@@ -784,7 +785,7 @@ public class MainActivity extends Activity {
     }
 
     private void buildIosPage(DeviceFacts f) {
-        addTabHeader(iosPage, "HYPER iOS  ·  DADA", "v0.4.0", COL_PRIMARY,
+        addTabHeader(iosPage, "HYPER iOS  ·  DADA", "v0.5.0", COL_PRIMARY,
                 "Hyper iOS", "OneOS-style handoff · iDroid iKernel");
 
         // Expressive hero: compact, tonal gradient, small artwork beside the title.
@@ -1040,7 +1041,7 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         card.addView(terminalOutputScroll);
 
-        setTerminal("Hyper iOS 0.4.0\n"
+        setTerminal("Hyper iOS 0.5.0\n"
                 + "Xiaomi 15 · dada · SM8750\n"
                 + "Locked bootloader / temporary root\n\n"
                 + "Nothing is running yet.\n"
@@ -1071,7 +1072,7 @@ public class MainActivity extends Activity {
         safety.setLayoutParams(margins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 0, 0, 12));
         safety.addView(textView("Locked-bootloader safety", 14f, COL_ON_SURFACE, FONT_MEDIUM));
         TextView safetyText = textView(
-                "No flashing, remounts or partition writes. Side keys are never grabbed. Return sends SIGTERM only to a verified recorded iKernel PID. The IPSW stays in Downloads for resets.",
+                "No flashing, remounts or partition writes. Side keys are never grabbed. Hosted Return sends SIGTERM only to a verified recorded iKernel PID. Takeover temporarily stops/starts HyperOS userspace services for the session and reboots as a last-resort restore. The IPSW stays in Downloads for resets.",
                 12f, COL_ON_SURFACE_VARIANT, FONT);
         safetyText.setLineSpacing(0, 1.12f);
         safety.addView(safetyText, margins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 4, 0, 0));
@@ -1120,6 +1121,11 @@ public class MainActivity extends Activity {
         addSettingField(runtime, "Guest root (relative to stage)", "root", "image/root");
         addSettingField(runtime, "Log mask", "log", "trap,missing,load,vm,path");
         addSettingField(runtime, "Guest program", "guest_program", "/sbin/launchd");
+        addSettingSegment(runtime, "Session mode",
+                "Hosted keeps HyperOS running in an in-app view. Takeover pauses HyperOS UI/services, presents iKernel directly via KMS + evdev and returns on Volume Up + Volume Down (or reboot).");
+        segTakeover = makeSegmented(new String[]{"Hosted", "Takeover"},
+                new String[]{"0", "1"}, "0", null);
+        addSegmentedRow(runtime, segTakeover);
         settingsPage.addView(runtime);
 
         LinearLayout host = card(COL_SURFACE);
@@ -1213,11 +1219,18 @@ public class MainActivity extends Activity {
                 if (!"0".equals(hc)) {
                     hc = "1";
                 }
+                String tk = values.get("takeover");
+                if (!"1".equals(tk)) {
+                    tk = "0";
+                }
                 if (segDynamicIsland != null) {
                     selectSegmented(segDynamicIsland, di, null);
                 }
                 if (segHomeCores != null) {
                     selectSegmented(segHomeCores, hc, null);
+                }
+                if (segTakeover != null) {
+                    selectSegmented(segTakeover, tk, null);
                 }
                 configLoaded = true;
                 if (saveConfigButton != null) {
@@ -1276,6 +1289,9 @@ public class MainActivity extends Activity {
         }
         if (segHomeCores != null) {
             values.put("home_cores", segHomeCores.selected);
+        }
+        if (segTakeover != null) {
+            values.put("takeover", segTakeover.selected);
         }
         if (!validPattern(values.get("phone_display"), "\\d+x\\d+@\\d+")) {
             showDialog("Invalid phone_display", "Use WIDTHxHEIGHT@SCALE, for example 1170x2532@3.");
@@ -2204,8 +2220,10 @@ public class MainActivity extends Activity {
         }
         new AlertDialog.Builder(this)
                 .setTitle("Return to HyperOS?")
-                .setMessage("Sends SIGTERM only to the iKernel PID recorded in "
-                        + "/data/local/tmp/hyperios/logs/session.pid. If no session is active, nothing happens.")
+                .setMessage("Takeover mode asks the root supervisor to stop iKernel and restore HyperOS "
+                        + "(composer, SurfaceFlinger and zygote). Hosted mode sends SIGTERM only to the "
+                        + "iKernel PID recorded in /data/local/tmp/hyperios/logs/session.pid. "
+                        + "If no session is active, nothing happens.")
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Return", (dialog, which) -> runReturn())
                 .show();
@@ -2240,19 +2258,36 @@ public class MainActivity extends Activity {
         sessionRunning = true;
         final StringBuilder live = new StringBuilder();
         live.append("$ sh scripts/hyperios-ctl.sh switch --confirmed\n\n");
-        live.append("Starting iKernel session… keep the app open. Use Return to HyperOS to stop it.\n\n");
+        live.append("Starting iKernel session…\n\n");
         setTerminal(live.toString());
         toast("Starting iKernel session…");
-        ui.postDelayed(() -> {
-            if (!destroyed && sessionRunning) {
-                try {
-                    startActivity(new Intent(MainActivity.this, SessionActivity.class));
-                } catch (Exception ignored) {
-                    // Logs still show the session; SessionActivity is best-effort presentation.
+        io.execute(() -> {
+            RootShell.Result cfg = ScriptStore.runScript(this, "config-get", true, 8);
+            boolean takeover = false;
+            for (String line : cfg.output.split("\n")) {
+                if ("takeover=1".equals(line.trim())) {
+                    takeover = true;
                 }
             }
-        }, 350);
-        io.execute(() -> {
+            final boolean isTakeover = takeover;
+            ui.post(() -> {
+                if (destroyed || !sessionRunning) {
+                    return;
+                }
+                if (isTakeover) {
+                    live.append("Takeover mode: HyperOS UI pauses after a short delay. ")
+                            .append("Hold Volume Up + Volume Down (~1.5 s) to return, or reboot.\n\n");
+                    setTerminal(live.toString());
+                } else {
+                    live.append("Hosted mode: keep the app open; use Return to HyperOS to stop it.\n\n");
+                    setTerminal(live.toString());
+                    try {
+                        startActivity(new Intent(MainActivity.this, SessionActivity.class));
+                    } catch (Exception ignored) {
+                        // Logs still show the session; SessionActivity is best-effort presentation.
+                    }
+                }
+            });
             RootShell.Result result = ScriptStore.runScriptStreaming(this, "switch --confirmed", true, 86400,
                     line -> ui.post(() -> {
                         if (destroyed) {
@@ -2283,7 +2318,11 @@ public class MainActivity extends Activity {
                 }
                 setTerminal(out.toString());
                 showTab(TAB_LOGS, true);
-                toast("iKernel session ended — see Logs");
+                if (isTakeover && result.output.contains("takeover=started")) {
+                    toast("Takeover started — hold Volume Up + Volume Down to return");
+                } else {
+                    toast("iKernel session ended — see Logs");
+                }
             });
         });
     }
@@ -2306,9 +2345,11 @@ public class MainActivity extends Activity {
                     new AlertDialog.Builder(this)
                             .setTitle("Ready to switch")
                             .setMessage("Runtime and image passed preflight.\n\n"
-                                    + "Start the iDroid iKernel session now? Keep the app open; "
-                                    + "use Return to HyperOS to stop it. Nothing is flashed and no system "
-                                    + "partition is written.")
+                                    + "Start the iDroid iKernel session now?\n\n"
+                                    + "Hosted mode: keep the app open; use Return to HyperOS to stop it.\n"
+                                    + "Takeover mode (takeover=1 in Settings): HyperOS UI pauses temporarily; "
+                                    + "hold Volume Up + Volume Down (~1.5 s) to return, or reboot.\n\n"
+                                    + "Nothing is flashed and no system partition is written.")
                             .setNegativeButton("Cancel", null)
                             .setPositiveButton("Switch to iOS", (dialog, which) -> runSwitch())
                             .show();

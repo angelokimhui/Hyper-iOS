@@ -182,6 +182,7 @@ m_version=$(manifest_get version)
 m_arch=$(manifest_get arch)
 m_sha=$(manifest_get sha256)
 m_fwsha=$(manifest_get fwprep_sha256)
+m_panelsha=$(manifest_get panel_sha256)
 m_license=$(manifest_get license)
 m_repo=$(manifest_get source_repo)
 m_ref=$(manifest_get source_ref)
@@ -214,12 +215,28 @@ if [ -f "$TMP/bin/fwprep" ]; then
   fi
 fi
 
+# Hyper iOS panel relay (MIT, built from relay/hyperios-panel.c) may ship in the runtime package.
+if [ -f "$TMP/bin/hyperios-panel" ]; then
+  [ ! -L "$TMP/bin/hyperios-panel" ] || refuse "bin/hyperios-panel must not be a symlink"
+  if [ -n "$m_panelsha" ]; then
+    case "$m_panelsha" in
+      *[!0-9a-f]*|"") refuse "runtime manifest panel_sha256 must be 64 lowercase hex characters" ;;
+    esac
+    [ "${#m_panelsha}" -eq 64 ] || refuse "runtime manifest panel_sha256 must be 64 lowercase hex characters"
+    panel_actual=$(sha256_file "$TMP/bin/hyperios-panel") || refuse "no sha256sum/shasum available to verify hyperios-panel"
+    [ "$panel_actual" = "$m_panelsha" ] || refuse "bin/hyperios-panel sha256 mismatch (manifest $m_panelsha, file $panel_actual)"
+  fi
+fi
+
 chmod 755 "$TMP/bin/ikernel"
 if [ -f "$TMP/bin/ikernel-gpuhost" ]; then
   chmod 755 "$TMP/bin/ikernel-gpuhost"
 fi
 if [ -f "$TMP/bin/fwprep" ]; then
   chmod 755 "$TMP/bin/fwprep"
+fi
+if [ -f "$TMP/bin/hyperios-panel" ]; then
+  chmod 755 "$TMP/bin/hyperios-panel"
 fi
 
 # --- install into stage (old runtime restored on failure) -----------------
@@ -239,6 +256,11 @@ fi
 cp "$SCRIPT_DIR/hyperios-launch" "$STAGE/bin/hyperios-launch.new" || refuse "cannot copy hyperios-launch"
 chmod 700 "$STAGE/bin/hyperios-launch.new" || refuse "cannot chmod hyperios-launch"
 mv -f "$STAGE/bin/hyperios-launch.new" "$STAGE/bin/hyperios-launch" || refuse "cannot install hyperios-launch"
+if [ -f "$STAGE/runtime/bin/hyperios-panel" ]; then
+  cp "$STAGE/runtime/bin/hyperios-panel" "$STAGE/bin/hyperios-panel.new" || refuse "cannot copy hyperios-panel"
+  chmod 700 "$STAGE/bin/hyperios-panel.new" || refuse "cannot chmod hyperios-panel"
+  mv -f "$STAGE/bin/hyperios-panel.new" "$STAGE/bin/hyperios-panel" || refuse "cannot install hyperios-panel"
+fi
 
 if [ ! -f "$STAGE/config/ikernel.conf" ]; then
   cat > "$STAGE/config/ikernel.conf" <<EOF
@@ -252,6 +274,9 @@ touch_rotate=0
 home_cores=1
 root=image/root
 guest_program=/sbin/launchd
+# takeover=1 stops HyperOS UI/framework temporarily and presents iKernel directly via
+# the root panel relay (recommended once validated); 0 keeps the hosted in-app view.
+takeover=0
 # Optional hostlink bridges (uncomment when a relay is staged):
 # panel_port=27042
 # panel_socket=$STAGE/logs/panel.sock
@@ -269,6 +294,11 @@ if [ -x "$STAGE/runtime/bin/fwprep" ]; then
   say "fwprep=installed"
 else
   say "fwprep=missing"
+fi
+if [ -x "$STAGE/bin/hyperios-panel" ]; then
+  say "panel_relay=installed"
+else
+  say "panel_relay=missing (hosted mode works; takeover=1 needs the updated runtime package)"
 fi
 say "runtime_source_repo=${m_repo:-unknown}"
 say "runtime_source_ref=${m_ref:-unknown}"

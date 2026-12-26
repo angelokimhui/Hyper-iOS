@@ -18,7 +18,8 @@ import java.nio.charset.StandardCharsets;
  */
 final class ScriptStore {
     private static final String[] SCRIPTS = {
-            "hyperios-ctl.sh", "probe-device.sh", "install-runtime.sh", "init-image.sh", "hyperios-launch"
+            "hyperios-ctl.sh", "probe-device.sh", "install-runtime.sh", "init-image.sh", "hyperios-launch",
+            "hyperios-takeover.sh"
     };
 
     private ScriptStore() {}

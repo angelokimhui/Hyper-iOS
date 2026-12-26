@@ -1,0 +1,447 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# shellcheck disable=SC2046,SC2086
+# Hyper iOS temporary HyperOS takeover supervisor for Xiaomi 15 (dada).
+#
+# Stops HyperOS's framework (zygote/system_server/SystemUI), SurfaceFlinger and the display
+# composer for the duration of an iKernel session, then runs the root-side panel relay
+# (hyperios-panel) which owns DRM/KMS + evdev and presents iKernel's frames directly.
+# On Return (app request, root console request, or Volume Up + Volume Down held ~1.5 s) it
+# stops iKernel and restarts composer -> SurfaceFlinger -> zygote so HyperOS comes back.
+#
+# This only stops/starts userspace services and writes inside the stage; it never flashes,
+# remounts or writes a system/boot/vendor/product/odm partition. A reboot always restores
+# HyperOS. A restore that does not bring system_server/activity back within 90 s triggers a
+# reboot fallback as a last resort.
+#
+# Usage:
+#   hyperios-takeover.sh start     Start a detached takeover session (returns immediately)
+#   hyperios-takeover.sh return    Ask the session to restore HyperOS (or recover a dead one)
+#   hyperios-takeover.sh status    Print session state
+#   hyperios-takeover.sh run       Internal: foreground supervisor (started detached)
+
+set -u
+
+VERSION="0.1.0"
+DEFAULT_STAGE="/data/local/tmp/hyperios"
+STAGE="${HYPERIOS_STAGE:-$DEFAULT_STAGE}"
+SELF="$0"
+PATH="/system/bin:/system/xbin:/vendor/bin:${PATH:-/usr/bin:/bin}"
+export PATH
+LC_ALL=C
+export LC_ALL
+
+say() { printf '%s\n' "$*"; }
+log() { printf '%s %s\n' "$(date +%H:%M:%S 2>/dev/null || echo '--:--:--')" "$*"; }
+refuse() { printf 'hyperios-takeover: refused: %s\n' "$*" >&2; exit 2; }
+
+validate_stage() {
+  case "$STAGE" in
+    "") refuse "empty stage path" ;;
+    /*) ;;
+    *) refuse "stage must be an absolute path" ;;
+  esac
+  while [ "${STAGE%/}" != "$STAGE" ] && [ "$STAGE" != "/" ]; do
+    STAGE=${STAGE%/}
+  done
+  case "/$STAGE/" in
+    *"/../"*|*"/./"*) refuse "stage path must not contain . or .." ;;
+  esac
+  if [ "$STAGE" != "$DEFAULT_STAGE" ]; then
+    [ "${HYPERIOS_ALLOW_CUSTOM_STAGE:-0}" = "1" ] ||
+      refuse "custom stage requires HYPERIOS_ALLOW_CUSTOM_STAGE=1 (default: $DEFAULT_STAGE)"
+  fi
+  case "$STAGE" in
+    /|/system|/system/*|/vendor|/vendor/*|/product|/product/*|/odm|/odm/*|/boot|/boot/*|/init_boot|/init_boot/*|/vendor_boot|/vendor_boot/*|/dev|/dev/*|/proc|/proc/*|/sys|/sys/*|/apex|/apex/*|/metadata|/metadata/*|/data/misc|/data/misc/*|/data/adb|/data/adb/*|/data/system|/data/system/*|/data/app|/data/app/*|/data/dalvik-cache|/data/dalvik-cache/*)
+      refuse "stage may not point at a system, boot or device path: $STAGE" ;;
+  esac
+  if [ -L "$STAGE" ]; then
+    refuse "stage must not be a symlink: $STAGE"
+  fi
+}
+
+config_get() {
+  _key=$1
+  _def=$2
+  _conf="$STAGE/config/ikernel.conf"
+  if [ -r "$_conf" ]; then
+    _val=$(sed -n "s/^$_key=//p" "$_conf" 2>/dev/null | head -n 1)
+    if [ -n "$_val" ]; then
+      printf '%s\n' "$_val"
+      return 0
+    fi
+  fi
+  printf '%s\n' "$_def"
+}
+
+# Recursively collect descendants of $1 into the global TREE string (space-separated PIDs).
+collect_tree() {
+  _p=$1
+  case "$_p" in ''|*[!0-9]*) return 0 ;; esac
+  case " ${TREE:-} " in *" $_p "*) return 0 ;; esac
+  TREE="${TREE:-} $_p"
+  for _c in $(cat "/proc/$_p/task/$_p/children" 2>/dev/null); do
+    collect_tree "$_c"
+  done
+}
+
+stop_process_tree() {
+  [ -n "${TREE:-}" ] || return 0
+  for _p in $TREE; do kill -TERM "$_p" 2>/dev/null || true; done
+  sleep 0.5
+  for _p in $TREE; do kill -KILL "$_p" 2>/dev/null || true; done
+}
+
+stop_ikernel() {
+  TREE=""
+  if [ -n "${IK_LAUNCH_PID:-}" ]; then
+    collect_tree "$IK_LAUNCH_PID"
+  fi
+  _ik=$(tr -d ' \t\r\n' < "$STAGE/logs/session.pid" 2>/dev/null || true)
+  case "$_ik" in
+    ''|*[!0-9]*) ;;
+    *)
+      if [ -r "/proc/$_ik/cmdline" ] &&
+         tr '\0' ' ' < "/proc/$_ik/cmdline" 2>/dev/null | grep -qE 'hyperios|ikernel'; then
+        collect_tree "$_ik"
+      fi
+      ;;
+  esac
+  if [ -n "${TREE:-}" ]; then
+    log "stopping iKernel process tree:${TREE}"
+    stop_process_tree
+  fi
+  if [ -n "${IK_LAUNCH_PID:-}" ]; then
+    kill -KILL "$IK_LAUNCH_PID" 2>/dev/null || true
+    wait "$IK_LAUNCH_PID" 2>/dev/null || true
+    IK_LAUNCH_PID=""
+  fi
+  rm -f "$STAGE/logs/session.pid" 2>/dev/null || true
+}
+
+# Start composer -> SurfaceFlinger -> zygote and wait for ActivityManager. Used by both the
+# live supervisor and dead-supervisor recovery.
+start_hyperos_ui() {
+  log "starting HyperOS display/framework services"
+  setprop ctl.start vendor.qti.hardware.display.composer 2>/dev/null || true
+  _i=0
+  while [ "$_i" -lt 50 ]; do
+    [ "$(getprop init.svc.vendor.qti.hardware.display.composer 2>/dev/null)" = running ] && break
+    sleep 0.2
+    _i=$((_i + 1))
+  done
+  sleep 1
+  setprop ctl.start surfaceflinger 2>/dev/null || true
+  _i=0
+  while [ "$_i" -lt 50 ]; do
+    if [ "$(getprop init.svc.surfaceflinger 2>/dev/null)" = running ] && pidof surfaceflinger >/dev/null 2>&1; then
+      break
+    fi
+    sleep 0.2
+    _i=$((_i + 1))
+  done
+  sleep 1
+  setprop ctl.start zygote 2>/dev/null || true
+  _i=0
+  while [ "$_i" -lt 50 ]; do
+    [ "$(getprop init.svc.zygote 2>/dev/null)" = running ] && break
+    sleep 0.2
+    _i=$((_i + 1))
+  done
+  echo hyperios-takeover > /sys/power/wake_unlock 2>/dev/null || true
+  _i=0
+  while [ "$_i" -lt 90 ]; do
+    sleep 1
+    _i=$((_i + 1))
+    if pidof system_server >/dev/null 2>&1 &&
+       timeout 3 service check activity 2>/dev/null | grep -q 'found'; then
+      log "HyperOS is back (system_server + activity ready after ${_i}s)"
+      return 0
+    fi
+  done
+  return 1
+}
+
+SESSION_FILE="$STAGE/logs/takeover.session"
+PID_FILE="$STAGE/logs/takeover.pid"
+RETURN_FILE="$STAGE/logs/return.request"
+OK_FILE="$STAGE/logs/display_ok"
+LOG_FILE="$STAGE/logs/takeover.log"
+PANEL_LOG="$STAGE/logs/panel.log"
+
+check_target() {
+  _dev=$(getprop ro.product.device 2>/dev/null || true)
+  [ "$_dev" = "dada" ] || refuse "this takeover targets Xiaomi 15 (dada); found '${_dev:-unknown}'"
+  [ -e /dev/dri/card0 ] || refuse "missing /dev/dri/card0 (DRM/KMS not available on this kernel)"
+}
+
+cmd_start() {
+  validate_stage
+  check_target
+  [ "$(id -u 2>/dev/null || echo 1)" = 0 ] || refuse "takeover start requires root (temporary root is enough)"
+  [ -x "$STAGE/bin/hyperios-launch" ] || refuse "missing launcher: $STAGE/bin/hyperios-launch (install the iKernel runtime first)"
+  [ -x "$STAGE/bin/hyperios-panel" ] || refuse "missing panel relay: $STAGE/bin/hyperios-panel (update the iKernel runtime package)"
+  [ -d "$STAGE/image/root" ] || refuse "missing iOS image root: $STAGE/image/root"
+  [ -f "$STAGE/image/manifest.json" ] || refuse "missing iOS image manifest: $STAGE/image/manifest.json"
+  mkdir -p "$STAGE/logs" || refuse "cannot create stage logs directory"
+  [ -L "$STAGE/logs" ] && refuse "stage logs directory must not be a symlink"
+
+  if [ -f "$SESSION_FILE" ] || [ -f "$PID_FILE" ]; then
+    _old=$(tr -d ' \t\r\n' < "$PID_FILE" 2>/dev/null || true)
+    if [ -n "$_old" ] && kill -0 "$_old" 2>/dev/null; then
+      refuse "a takeover session is already active (pid $_old); Return to HyperOS first"
+    fi
+  fi
+  _ik=$(tr -d ' \t\r\n' < "$STAGE/logs/session.pid" 2>/dev/null || true)
+  if [ -n "$_ik" ] && [ -r "/proc/$_ik/cmdline" ] &&
+     tr '\0' ' ' < "/proc/$_ik/cmdline" 2>/dev/null | grep -qE 'hyperios|ikernel'; then
+    refuse "an iKernel session is already running (pid $_ik); return to HyperOS first"
+  fi
+  rm -f "$RETURN_FILE" "$OK_FILE" "$STAGE/logs/display_ok" 2>/dev/null || true
+
+  _setsid=$(command -v setsid 2>/dev/null || true)
+  [ -n "$_setsid" ] || _setsid=/system/bin/setsid
+  [ -x "$_setsid" ] || refuse "setsid is not available"
+
+  if command -v setsid >/dev/null 2>&1; then
+    HYPERIOS_STAGE="$STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE="${HYPERIOS_ALLOW_CUSTOM_STAGE:-0}" \
+      setsid sh "$SELF" run </dev/null >>"$LOG_FILE" 2>&1 &
+  else
+    HYPERIOS_STAGE="$STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE="${HYPERIOS_ALLOW_CUSTOM_STAGE:-0}" \
+      "$_setsid" sh "$SELF" run </dev/null >>"$LOG_FILE" 2>&1 &
+  fi
+  _i=0
+  while [ "$_i" -lt 30 ] && [ ! -f "$SESSION_FILE" ]; do
+    sleep 0.1
+    _i=$((_i + 1))
+  done
+  if [ -f "$SESSION_FILE" ]; then
+    say "takeover=started (HyperOS UI pauses after a short delay; hold Volume Up + Volume Down to return, or reboot)"
+    say "takeover log: $LOG_FILE"
+    return 0
+  fi
+  say "takeover=start-failed (see $LOG_FILE)"
+  tail -n 5 "$LOG_FILE" 2>/dev/null || true
+  return 1
+}
+
+restore_hyperos() {
+  log "restoring HyperOS..."
+  rm -f "$RETURN_FILE" 2>/dev/null || true
+  if [ -n "${RELAY_PID:-}" ]; then
+    kill -TERM "$RELAY_PID" 2>/dev/null || true
+    sleep 0.3
+    kill -KILL "$RELAY_PID" 2>/dev/null || true
+    wait "$RELAY_PID" 2>/dev/null || true
+    RELAY_PID=""
+  fi
+  stop_ikernel
+  if [ "${UI_STOPPED:-0}" = 1 ]; then
+    if start_hyperos_ui; then
+      log "takeover session ended cleanly"
+    else
+      log "HyperOS did not return within 90s; rebooting to restore it"
+      rm -f "$SESSION_FILE" "$PID_FILE" "$RETURN_FILE" "$OK_FILE" 2>/dev/null || true
+      sync
+      reboot
+      sleep 30
+      echo b > /proc/sysrq-trigger 2>/dev/null || true
+    fi
+  fi
+  rm -f "$SESSION_FILE" "$PID_FILE" "$RETURN_FILE" "$OK_FILE" 2>/dev/null || true
+}
+
+cmd_run() {
+  validate_stage
+  check_target
+  [ "$(id -u 2>/dev/null || echo 1)" = 0 ] || { log "run requires root"; return 1; }
+  # Leave the app/zygote cgroup so stopping zygote does not kill this supervisor or its children.
+  if [ -w /sys/fs/cgroup/cgroup.procs ]; then
+    echo $$ > /sys/fs/cgroup/cgroup.procs 2>/dev/null || log "warning: could not move supervisor to root cgroup"
+  fi
+  RELAY_PID=""
+  IK_LAUNCH_PID=""
+  UI_STOPPED=0
+  RESTORING=0
+  log "takeover supervisor $VERSION starting (pid $$, stage $STAGE)"
+  rm -f "$RETURN_FILE" "$OK_FILE" "$STAGE/logs/session.pid" "$SESSION_FILE" "$PID_FILE" 2>/dev/null || true
+  echo $$ > "$PID_FILE"
+  : > "$SESSION_FILE"
+  echo hyperios-takeover > /sys/power/wake_lock 2>/dev/null || true
+
+  on_exit() {
+    _st=$?
+    log "supervisor exiting (status $_st)"
+    if [ "$RESTORING" = 0 ]; then
+      RESTORING=1
+      trap '' INT TERM HUP
+      restore_hyperos
+    fi
+  }
+  on_signal() {
+    log "signal received; requesting restore"
+    : > "$RETURN_FILE" 2>/dev/null || true
+  }
+  trap on_exit 0
+  trap on_signal INT TERM HUP
+
+  # Start iKernel first; it boots inside this detached root-cgroup session and survives zygote stop.
+  log "starting iKernel runtime"
+  "$STAGE/bin/hyperios-launch" --stage "$STAGE" >> "$STAGE/logs/ikernel.log" 2>&1 &
+  IK_LAUNCH_PID=$!
+  sleep 3
+
+  # Stop framework and display owners. composer holds DRM master on this phone, so it must stop
+  # for the relay to take over card0. Wait briefly for everything to release the device.
+  log "stopping HyperOS framework (zygote) and display (SurfaceFlinger, composer)"
+  UI_STOPPED=1
+  setprop ctl.stop zygote 2>/dev/null || true
+  _i=0
+  while [ "$_i" -lt 50 ] && [ "$(getprop init.svc.zygote 2>/dev/null)" = running ]; do
+    sleep 0.1
+    _i=$((_i + 1))
+  done
+  _i=0
+  while [ "$_i" -lt 50 ] && pidof system_server >/dev/null 2>&1; do
+    sleep 0.1
+    _i=$((_i + 1))
+  done
+  if pidof system_server >/dev/null 2>&1; then
+    for _p in $(pidof system_server 2>/dev/null); do kill -KILL "$_p" 2>/dev/null || true; done
+    sleep 0.5
+  fi
+  log "zygote=$(getprop init.svc.zygote 2>/dev/null) system_server=$(pidof system_server 2>/dev/null || echo none)"
+
+  setprop ctl.stop surfaceflinger 2>/dev/null || true
+  _i=0
+  while [ "$_i" -lt 50 ] && [ "$(getprop init.svc.surfaceflinger 2>/dev/null)" = running ]; do
+    sleep 0.1
+    _i=$((_i + 1))
+  done
+  for _p in $(pidof surfaceflinger 2>/dev/null); do kill -KILL "$_p" 2>/dev/null || true; done
+  setprop ctl.stop vendor.qti.hardware.display.composer 2>/dev/null || true
+  _i=0
+  while [ "$_i" -lt 50 ] && [ "$(getprop init.svc.vendor.qti.hardware.display.composer 2>/dev/null)" = running ]; do
+    sleep 0.1
+    _i=$((_i + 1))
+  done
+  sleep 0.5
+  log "surfaceflinger=$(getprop init.svc.surfaceflinger 2>/dev/null) composer=$(getprop init.svc.vendor.qti.hardware.display.composer 2>/dev/null)"
+
+  _port=$(config_get panel_port 27042)
+  case "$_port" in ''|*[!0-9]*) _port=27042 ;; esac
+  log "starting panel relay (port $_port)"
+  "$STAGE/bin/hyperios-panel" --stage "$STAGE" --port "$_port" --connect-timeout 180 >> "$PANEL_LOG" 2>&1 &
+  RELAY_PID=$!
+
+  _deadline=$(( $(date +%s 2>/dev/null || echo 0) + 480 ))
+  _saw_ok=0
+  while :; do
+    if [ -f "$RETURN_FILE" ]; then
+      log "return requested"
+      break
+    fi
+    if ! kill -0 "$RELAY_PID" 2>/dev/null; then
+      wait "$RELAY_PID" 2>/dev/null
+      log "panel relay exited with status $?"
+      RELAY_PID=""
+      break
+    fi
+    if ! kill -0 "$IK_LAUNCH_PID" 2>/dev/null; then
+      log "iKernel launcher exited"
+      break
+    fi
+    if [ -f "$OK_FILE" ] && [ "$_saw_ok" = 0 ]; then
+      _saw_ok=1
+      log "panel relay presented the first guest frame"
+    fi
+    if [ "$_saw_ok" = 0 ] && [ "$(date +%s 2>/dev/null || echo 0)" -ge "$_deadline" ]; then
+      log "deadman: no guest frame after 8 minutes; restoring HyperOS"
+      break
+    fi
+    sleep 0.3
+  done
+}
+
+recover_hyperos_ui() {
+  validate_stage
+  if [ "$(id -u 2>/dev/null || echo 1)" != 0 ]; then
+    say "takeover=recover-failed (root required)"
+    return 2
+  fi
+  say "takeover=recovering (previous supervisor is gone)"
+  echo hyperios-takeover > /sys/power/wake_unlock 2>/dev/null || true
+  rm -f "$RETURN_FILE" "$OK_FILE" "$SESSION_FILE" "$PID_FILE" 2>/dev/null || true
+  if start_hyperos_ui; then
+    say "takeover=returned (HyperOS restored)"
+    return 0
+  fi
+  say "takeover=recover-failed (HyperOS did not return; rebooting)"
+  rm -f "$SESSION_FILE" "$PID_FILE" "$RETURN_FILE" "$OK_FILE" 2>/dev/null || true
+  sync
+  reboot
+  return 0
+}
+
+cmd_return() {
+  validate_stage
+  if [ ! -f "$SESSION_FILE" ] && [ ! -f "$PID_FILE" ]; then
+    say "takeover=idle"
+    return 3
+  fi
+  _sup=$(tr -d ' \t\r\n' < "$PID_FILE" 2>/dev/null || true)
+  if [ -n "$_sup" ] && kill -0 "$_sup" 2>/dev/null; then
+    : > "$RETURN_FILE" 2>/dev/null || true
+    say "takeover=return-requested (pid $_sup; HyperOS is coming back)"
+    _i=0
+    while [ "$_i" -lt 25 ] && [ -f "$SESSION_FILE" ]; do
+      sleep 0.3
+      _i=$((_i + 1))
+    done
+    if [ ! -f "$SESSION_FILE" ]; then
+      say "takeover=returned (HyperOS restored)"
+    fi
+    return 0
+  fi
+  recover_hyperos_ui
+}
+
+cmd_status() {
+  validate_stage
+  _sup=$(tr -d ' \t\r\n' < "$PID_FILE" 2>/dev/null || true)
+  if [ -f "$SESSION_FILE" ] && [ -n "$_sup" ] && kill -0 "$_sup" 2>/dev/null; then
+    say "takeover=active pid=$_sup first_frame=$([ -f "$OK_FILE" ] && echo yes || echo no)"
+  elif [ -f "$SESSION_FILE" ] || [ -f "$PID_FILE" ]; then
+    say "takeover=stale (supervisor not running; run hyperios-takeover.sh return)"
+    return 1
+  else
+    say "takeover=inactive"
+  fi
+  [ -f "$PANEL_LOG" ] && tail -n 5 "$PANEL_LOG" 2>/dev/null
+  return 0
+}
+
+_main() {
+  _cmd=${1:-status}
+  case "$_cmd" in
+    start) cmd_start ;;
+    return) cmd_return ;;
+    run) cmd_run ;;
+    status) cmd_status ;;
+    version) say "hyperios-takeover version=$VERSION" ;;
+    help|-h|--help)
+      cat <<EOF
+Hyper iOS takeover supervisor ($VERSION)
+
+usage: $0 start | return | status
+
+Environment: HYPERIOS_STAGE (default $DEFAULT_STAGE), HYPERIOS_ALLOW_CUSTOM_STAGE=1 for tests.
+This tool only stops/starts userspace init services and writes inside the stage; it never
+modifies system, boot, vendor, product or odm partitions. A reboot always restores HyperOS.
+EOF
+      ;;
+    *) refuse "unknown command: $_cmd" ;;
+  esac
+}
+
+_main "$@"

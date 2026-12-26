@@ -178,6 +178,7 @@ jobs:
           ls -lh app/app/build/outputs/apk/release/app-release.apk
           unzip -l app/app/build/outputs/apk/release/app-release.apk | grep -E 'assets/scripts/(hyperios-ctl|probe-device|install-runtime)\.sh'
           unzip -l app/app/build/outputs/apk/release/app-release.apk | grep -E 'assets/scripts/hyperios-launch$'
+          unzip -l app/app/build/outputs/apk/release/app-release.apk | grep -E 'assets/scripts/hyperios-takeover\.sh$'
           if unzip -l app/app/build/outputs/apk/release/app-release.apk | grep -Ei '\.(ipsw|dmg|aea|img|kc)$'; then
             echo "policy: firmware file found inside APK" >&2
             exit 1

@@ -7,7 +7,7 @@
 
 set -u
 
-VERSION="0.2.0"
+VERSION="0.4.0"
 DEFAULT_STAGE="/data/local/tmp/hyperios"
 STAGE="${HYPERIOS_STAGE:-$DEFAULT_STAGE}"
 GETPROP="${HYPERIOS_GETPROP:-getprop}"
@@ -212,12 +212,13 @@ touch_rotate=0
 home_cores=1
 root=image/root
 guest_program=/sbin/launchd
+takeover=0
 EOF
 }
 
 config_key_allowed() {
   case "$1" in
-    phone_display|panel|refresh|dynamic_island|touch_rotate|home_cores|root|log|panel_port|panel_socket|audio_socket|gpu|bluetooth_socket|wifi_socket|battery_socket|torch_socket|guest_program) return 0 ;;
+    phone_display|panel|refresh|dynamic_island|touch_rotate|home_cores|root|log|panel_port|panel_socket|audio_socket|gpu|bluetooth_socket|wifi_socket|battery_socket|torch_socket|guest_program|takeover) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -275,6 +276,13 @@ cmd_config_set() {
         refuse "home_cores must be 0 or 1"
         ;;
     esac
+    case "$_key:$_val" in
+      takeover:0|takeover:1) ;;
+      takeover:*)
+        rm -f "$_cfg_tmp"
+        refuse "takeover must be 0 or 1"
+        ;;
+    esac
     printf '%s=%s\n' "$_key" "$_val" >> "$_cfg_tmp"
   done
   chmod 600 "$_cfg_tmp" 2>/dev/null || true
@@ -298,12 +306,34 @@ cmd_switch() {
   fi
   assert_safe_path "$STAGE/bin/hyperios-launch" || return 2
   [ -x "$STAGE/bin/hyperios-launch" ] || { say "switch=refused (launcher is not executable)"; return 3; }
-  say "switch=starting iKernel runtime from $STAGE (no system writes)"
-  exec "$STAGE/bin/hyperios-launch" --stage "$STAGE"
+  _takeover=$(sed -n 's/^takeover=//p' "$STAGE/config/ikernel.conf" 2>/dev/null | tail -n 1)
+  case "${_takeover:-0}" in
+    0)
+      say "switch=starting iKernel runtime from $STAGE (hosted mode; no system writes)"
+      exec "$STAGE/bin/hyperios-launch" --stage "$STAGE"
+      ;;
+    1)
+      [ -f "$SCRIPT_DIR/hyperios-takeover.sh" ] || { say "switch=refused (hyperios-takeover.sh is missing beside hyperios-ctl.sh)"; return 3; }
+      say "switch=mode takeover (HyperOS UI pauses temporarily; no partition writes)"
+      HYPERIOS_STAGE="$STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE="${HYPERIOS_ALLOW_CUSTOM_STAGE:-0}" \
+        sh "$SCRIPT_DIR/hyperios-takeover.sh" start
+      return $?
+      ;;
+    *)
+      say "switch=refused (invalid takeover value in $STAGE/config/ikernel.conf: $_takeover)"
+      return 2
+      ;;
+  esac
 }
 
 cmd_return() {
   validate_stage
+  if [ -f "$STAGE/logs/takeover.session" ] || [ -f "$STAGE/logs/takeover.pid" ]; then
+    [ -f "$SCRIPT_DIR/hyperios-takeover.sh" ] || { say "return=refused (hyperios-takeover.sh is missing beside hyperios-ctl.sh)"; return 2; }
+    HYPERIOS_STAGE="$STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE="${HYPERIOS_ALLOW_CUSTOM_STAGE:-0}" \
+      sh "$SCRIPT_DIR/hyperios-takeover.sh" return
+    return $?
+  fi
   _pidfile="$STAGE/logs/session.pid"
   if [ ! -f "$_pidfile" ]; then
     say "return=idle (no session pid recorded at $_pidfile)"
@@ -349,7 +379,8 @@ usage: $0 <command>
   config-get             Print config/ikernel.conf (stage only; defaults if missing)
   config-set KEY=VALUE   Validate + write config/ikernel.conf inside the stage (allowlisted keys)
   switch [--confirmed]   Run preflight, then exec the staged iKernel launcher
-  return                 SIGTERM the session pid recorded in $STAGE/logs/session.pid
+  switch [--confirmed]   Hosted mode runs iKernel; takeover=1 starts the root supervisor
+  return                 Stop the session (takeover: restore HyperOS; hosted: SIGTERM pid)
   assert-safe-path PATH  Exit 0 only when PATH is inside the stage and safe
   version                Print the version
   help                   Show this text
