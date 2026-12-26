@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.1 — 2026-12-26
+
+### Fixed
+
+- **iKernel exit 2 (usage) on Switch:** the default `phone_display=1200x2670@3` is not an accepted iDroid `--phone-display` mode (allowed point widths are 320/346/360/390/406/460/520 × scale 2 or 3; 1200/3 = 400 pt is rejected). Defaults in `hyperios-ctl`, `hyperios-launch`, `install-runtime`, the Settings hint and tests now use **`1170x2532@3`** (390×844 pt), keeping the physical panel `1200x2670@520`.
+- **On-device debug result:** after setting the valid mode, `ikernel` starts successfully in the background on the Xiaomi 15 — launchd, diskarbitrationd, keybagd and ~108 guest processes start; it listens for the host panel link on `127.0.0.1:27042`. No host panel relay yet, so no visible UI. App version 0.3.1 (versionCode 13).
+
 ## 0.3.0 — 2026-12-26
 
 ### Added / Changed

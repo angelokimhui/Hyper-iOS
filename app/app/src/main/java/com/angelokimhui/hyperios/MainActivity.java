@@ -214,7 +214,7 @@ public class MainActivity extends Activity {
         if (!last.isEmpty()) {
             setTerminal("$ sh hyperios-ctl.sh probe\n\n" + last);
         } else {
-            setTerminal("Hyper iOS 0.3.0\n"
+            setTerminal("Hyper iOS 0.3.1\n"
                     + "Xiaomi 15 · dada · SM8750\n"
                     + "Locked bootloader / temporary root\n\n"
                     + "Nothing is running yet.\n"
@@ -784,7 +784,7 @@ public class MainActivity extends Activity {
     }
 
     private void buildIosPage(DeviceFacts f) {
-        addTabHeader(iosPage, "HYPER iOS  ·  DADA", "v0.3.0", COL_PRIMARY,
+        addTabHeader(iosPage, "HYPER iOS  ·  DADA", "v0.3.1", COL_PRIMARY,
                 "Hyper iOS", "OneOS-style handoff · iDroid iKernel");
 
         // Expressive hero: compact, tonal gradient, small artwork beside the title.
@@ -1040,7 +1040,7 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         card.addView(terminalOutputScroll);
 
-        setTerminal("Hyper iOS 0.3.0\n"
+        setTerminal("Hyper iOS 0.3.1\n"
                 + "Xiaomi 15 · dada · SM8750\n"
                 + "Locked bootloader / temporary root\n\n"
                 + "Nothing is running yet.\n"
@@ -1101,7 +1101,7 @@ public class MainActivity extends Activity {
 
         LinearLayout display = card(COL_SURFACE);
         cardHeader(display, "Display & timing", "ikernel.conf", COL_TERTIARY);
-        addSettingField(display, "Phone display", "phone_display", "1200x2670@3");
+        addSettingField(display, "Phone display", "phone_display", "1170x2532@3");
         addSettingField(display, "Panel", "panel", "1200x2670@520");
         addSettingField(display, "Refresh (Hz)", "refresh", "120");
         addSettingField(display, "Touch rotation (deg)", "touch_rotate", "0");
@@ -1278,7 +1278,7 @@ public class MainActivity extends Activity {
             values.put("home_cores", segHomeCores.selected);
         }
         if (!validPattern(values.get("phone_display"), "\\d+x\\d+@\\d+")) {
-            showDialog("Invalid phone_display", "Use WIDTHxHEIGHT@SCALE, for example 1200x2670@3.");
+            showDialog("Invalid phone_display", "Use WIDTHxHEIGHT@SCALE, for example 1170x2532@3.");
             return;
         }
         if (!validPattern(values.get("panel"), "\\d+x\\d+(@\\d+)?")) {

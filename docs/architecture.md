@@ -135,7 +135,7 @@ The runtime packaging, import and launcher are implemented in this repo; the iOS
 
 ```ini
 # /data/local/tmp/hyperios/config/ikernel.conf
-phone_display=1200x2670@3
+phone_display=1170x2532@3
 panel=1200x2670@520
 refresh=120
 dynamic_island=activities
@@ -154,7 +154,7 @@ guest_program=/sbin/launchd
 # torch_socket=/data/local/tmp/hyperios/logs/torch.sock
 ```
 
-- `phone_display=1200x2670@3` requests 400×890 logical points at 3× (unverified candidate); `panel=1200x2670@520` passes the panel size/PPI.
+- `phone_display=1170x2532@3` requests 390×844 logical points at 3×. iDroid's iKernel only accepts specific `--phone-display` modes (points 320/346/360/390/406/460/520 × scale 2 or 3); `1200x2670@3` (400 pt) is rejected with usage/exit 2. `panel=1200x2670@520` passes the physical panel size/PPI separately.
 - `root` must stay a relative path inside the stage; absolute paths and `..` are refused.
 - `guest_program` defaults to `/sbin/launchd` (the iDroid boot entry); other guest programs can be set for tests.
 - `home_cores=1` passes `--home-cores`; MTE/thermal/RAM handling stays under HyperOS control. No Samsung clock or thermal overrides are inherited.

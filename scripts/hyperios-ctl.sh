@@ -204,7 +204,7 @@ cmd_install_runtime() {
 config_defaults() {
   cat <<EOF
 # Hyper iOS iKernel config defaults (hyperios-ctl $VERSION).
-phone_display=1200x2670@3
+phone_display=1170x2532@3
 panel=1200x2670@520
 refresh=120
 dynamic_island=activities

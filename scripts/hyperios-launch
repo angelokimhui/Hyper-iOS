@@ -98,7 +98,7 @@ LOGFILE="$LOGDIR/ikernel.log"
 [ -f "$MANIFEST" ] || refuse "runtime manifest missing: $MANIFEST"
 
 # --- config (strict KEY=VALUE allowlist, no eval) -------------------------
-phone_display="1200x2670@3"
+phone_display="1170x2532@3"
 panel="1200x2670@520"
 refresh="120"
 dynamic_island="activities"
