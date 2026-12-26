@@ -2586,6 +2586,8 @@ static int run_relay(const char* stage, int port, int connect_timeout_ms) {
   size_t frame_cap = 0;
   uint8_t header[16];
   uint64_t frames = 0;
+  uint64_t stats_ms = 0, first_ms = 0;
+  uint64_t fast_direct = 0, fast_strided = 0, fast_scaled = 0;
   int rc = 0;
 
   while (!g_stop) {
@@ -2634,6 +2636,7 @@ static int run_relay(const char* stage, int port, int connect_timeout_ms) {
         KmsFb* fb = &kms.fb[idx];
         int same_geom = ((uint32_t)kms.fb_w == a && (uint32_t)kms.fb_h == b);
         if (same_geom && fb->pitch == (uint32_t)(a * 4u)) {
+          fast_direct++;
           if (!read_full(sock, fb->map, size)) {
             fprintf(stderr, "panel: panel link closed mid-frame\n");
             break;
@@ -2650,11 +2653,13 @@ static int run_relay(const char* stage, int port, int connect_timeout_ms) {
             break;
           }
           if (same_geom) {
+            fast_strided++;
             size_t row = (size_t)a * 4u;
             for (uint32_t y = 0; y < b; y++) {
               memcpy((uint8_t*)fb->map + (size_t)y * fb->pitch, frame + (size_t)y * row, row);
             }
           } else {
+            fast_scaled++;
             scale_rgba_to_xrgb(frame, (int)a, (int)b, fb->map, kms.fb_w, kms.fb_h,
                                (int)(fb->pitch / 4u), 0);
           }
@@ -2666,13 +2671,19 @@ static int run_relay(const char* stage, int port, int connect_timeout_ms) {
       }
       frames++;
       if (frames == 1) {
+        first_ms = stats_ms = mono_ms();
         fprintf(stderr, "panel: first frame shown (%ux%u -> %dx%d%s)\n", a, b, kms.panel_w, kms.panel_h,
                 kms.fast_panel ? " fast-panel" : "");
         int fd = open(ok_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
         if (fd >= 0) { const char* m = "ok\n"; ssize_t ig = write(fd, m, 2); (void)ig; close(fd); }
       } else if (frames % 300 == 0) {
-        fprintf(stderr, "panel: %llu frames shown (seq=%u%s)\n", (unsigned long long)frames, c,
-                kms.fast_panel ? " fast-panel" : "");
+        uint64_t now_ms = mono_ms();
+        double fps = (stats_ms && now_ms > stats_ms) ? 300000.0 / (double)(now_ms - stats_ms) : 0.0;
+        stats_ms = now_ms;
+        fprintf(stderr, "panel: %llu frames shown (seq=%u%s fps=%.1f direct=%llu strided=%llu scaled=%llu)\n",
+                (unsigned long long)frames, c, kms.fast_panel ? " fast-panel" : "", fps,
+                (unsigned long long)fast_direct, (unsigned long long)fast_strided,
+                (unsigned long long)fast_scaled);
       }
     } else if (magic == PL_MAGIC_POWER) {
       // IDPW: a = panel on, b = refresh Hz, c = CoreBrightness slider + 1 (0 unavailable,
@@ -2701,6 +2712,14 @@ static int run_relay(const char* stage, int port, int connect_timeout_ms) {
       }
     }
     // Other server messages (IDSR, IDKL, IDGL, ...) are 16 bytes; no payload.
+  }
+  if (frames > 1 && first_ms) {
+    uint64_t now_ms = mono_ms();
+    double fps = (now_ms > first_ms) ? ((double)(frames - 1) * 1000.0 / (double)(now_ms - first_ms)) : 0.0;
+    fprintf(stderr, "panel: relay total %llu frames, average %.1f fps%s (direct=%llu strided=%llu scaled=%llu)\n",
+            (unsigned long long)frames, fps, kms.fast_panel ? " fast-panel" : "",
+            (unsigned long long)fast_direct, (unsigned long long)fast_strided,
+            (unsigned long long)fast_scaled);
   }
   g_stop = 1;
   shutdown(sock, SHUT_RDWR);
