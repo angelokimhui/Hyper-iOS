@@ -11,9 +11,9 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: 'iDroid tag or branch to build (for example v0.12.0)'
+        description: 'iDroid tag or branch to build (default: beta)'
         required: true
-        default: 'v0.12.0'
+        default: 'beta'
         type: string
       publish:
         description: 'Publish or update the runtime-ikernel-<ref> GitHub prerelease'

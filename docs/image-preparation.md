@@ -4,7 +4,7 @@ Hyper iOS does not ship Apple files. The in-app IPSW download workflow is implem
 
 ## Pinned IPSW
 
-[`profiles/ipsw-iphone14-7-27.2.1.toml`](../profiles/ipsw-iphone14-7-27.2.1.toml) pins the iDroid v0.12.0 default firmware:
+[`profiles/ipsw-iphone14-7-27.2.1.toml`](../profiles/ipsw-iphone14-7-27.2.1.toml) pins the iDroid beta default firmware:
 
 | Field | Value |
 | --- | --- |

@@ -122,7 +122,7 @@ Hyper iOS is **OneOS-style handoff + iDroid iKernel**. There is no engine menu: 
 | Graphics | Metal → `reims-vgpu` + `metal2vulkan` → Turnip/Vulkan on `/dev/kgsl-3d0`, with `/dev/udmabuf`; 2D fallback for first bring-up |
 | Boot requirement | None beyond temporary root and a working userspace runtime; no hypervisor, no kernel module, no partition writes |
 | Why not XNU/Gunyah | `/dev/gunyah` is present on the phone but unused; XNU/hosted-XNU and VM engines add size, complexity and locked-bootloader risk without helping the iKernel target. They are dropped from the design. |
-| Runtime package | `.github/workflows/ikernel.yml` (manual dispatch) clones iDroid at the chosen ref (default `v0.12.0`), builds `ikernel` with NDK 29 (`arm64-v8a`, `android-33`), strips it, and packages `bin/ikernel`, `runtime.manifest`, `LICENSE.ikernel`, `SOURCE.txt` into `hyper-ios-ikernel-<ref>.tar.gz`. `install-runtime.sh` verifies `sha256` and archive safety before staging. |
+| Runtime package | `.github/workflows/ikernel.yml` (manual dispatch) clones iDroid at the chosen ref (default `beta`), builds `ikernel` with NDK 29 (`arm64-v8a`, `android-33`), strips it, and packages `bin/ikernel`, `runtime.manifest`, `LICENSE.ikernel`, `SOURCE.txt` into `hyper-ios-ikernel-<ref>.tar.gz`. `install-runtime.sh` verifies `sha256` and archive safety before staging. |
 | Licensing | iDroid is **GPL-3.0-or-later**. The repo contains no iDroid source; the runtime prerelease distributes the binary with its upstream LICENSE and a `SOURCE.txt` pointing at the exact upstream commit. |
 | Hostlink gap | iDroid's iKernel draws/plays/bridges through host processes over sockets (`--panel-port`/`--panel-socket`, `--audio-socket`, `--battery-socket`, `--wifi-socket`, `--bluetooth-socket`, `--gpu`). The Android app does not host these relays yet. On the Xiaomi 15, DRM/KMS scanout and evdev input still need a relay/session service (or a future bridge layer) before a visible Home Screen is expected. |
 | Image root | iDroid expects a prepared iOS root (System volume + Data volume + IOKit registry) at `image/root`, typically made with `fwprep` from an Apple IPSW. Preparing that root on-device is the next milestone; no Apple files are shipped. The IPSW is downloaded once into the phone's normal shared **Download** folder (`/storage/emulated/0/Download/`) and kept there so image preparation and reset reuse it after size/SHA-256 verification without re-downloading — see [image-preparation.md](image-preparation.md). |
@@ -131,7 +131,7 @@ The runtime packaging, import and launcher are implemented in this repo; the iOS
 
 ## 5. Runtime configuration (`config/ikernel.conf`)
 
-`install-runtime.sh` writes this stage-local config once (it is not overwritten on later runtime updates). The keys map directly to iDroid v0.12.0 `ikernel` options; unknown keys or values with whitespace are refused by `hyperios-launch`.
+`install-runtime.sh` writes this stage-local config once (it is not overwritten on later runtime updates). The keys map directly to iDroid beta `ikernel` options; unknown keys or values with whitespace are refused by `hyperios-launch`.
 
 ```ini
 # /data/local/tmp/hyperios/config/ikernel.conf

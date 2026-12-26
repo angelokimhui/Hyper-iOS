@@ -4,7 +4,7 @@ Hyper iOS targets **iDroid's iKernel only** (OneOS-style handoff, iDroid userspa
 
 ## Runtime package format
 
-Built on demand by [`.github/workflows/ikernel.yml`](../.github/workflows/ikernel.yml) (manual dispatch) from upstream [tiann/iDroid](https://github.com/tiann/iDroid), default ref `v0.12.0`:
+Built on demand by [`.github/workflows/ikernel.yml`](../.github/workflows/ikernel.yml) (manual dispatch) from upstream [tiann/iDroid](https://github.com/tiann/iDroid), default ref `beta`:
 
 ```
 hyper-ios-ikernel-<ref>.tar.gz
@@ -27,7 +27,7 @@ Optional entries accepted by the installer: `bin/ikernel-gpuhost`, `lib/**`, `sh
 Install it:
 
 - **App (preferred):** iOS tab → **Get latest iKernel**. The app asks GitHub for the newest `runtime-ikernel-*` prerelease of `angelokimhui/Hyper-iOS`, downloads the `hyper-ios-ikernel-*.tar.gz` asset, validates it via `hyperios-ctl.sh install-runtime`, and re-runs `check`. **Initialize stage** creates the stage directories if needed. Local **Import runtime file (.tar.gz)** remains as a fallback.
-- **Termux:** `su -c 'sh scripts/hyperios-ctl.sh install-runtime /path/to/hyper-ios-ikernel-v0.12.0.tar.gz'`.
+- **Termux:** `su -c 'sh scripts/hyperios-ctl.sh install-runtime /path/to/hyper-ios-ikernel-beta.tar.gz'`.
 
 Runtime settings (`config/ikernel.conf`) can be edited in the app's **Settings** tab (stage-only `hyperios-ctl.sh config-get` / `config-set`) or directly in `/data/local/tmp/hyperios/config/ikernel.conf`.
 
@@ -53,7 +53,7 @@ Runtime settings (`config/ikernel.conf`) can be edited in the app's **Settings**
 
 `hyperios-ctl.sh check` requires `bin/hyperios-launch`, `runtime/bin/ikernel`, `runtime/runtime.manifest`, `image/manifest.json` and `image/root`. `switch` additionally requires `HYPERIOS_ENABLE_SWITCH=1` and `exec`s `bin/hyperios-launch --stage "$STAGE"`.
 
-## Launcher mappings (iDroid v0.12.0 CLI)
+## Launcher mappings (iDroid beta CLI)
 
 `hyperios-launch` reads `config/ikernel.conf` and builds:
 
