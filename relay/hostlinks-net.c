@@ -217,7 +217,10 @@ static int read_dns_for_iface(const char *iface, char *out, size_t cap) {
       if (strstr(line, iface)) block_match = 1;
       in_dns = 0;
     } else if (strstr(line, "Private DNS mode:")) {
-      block_private = strstr(line, "OFF") == NULL;
+      /* Takeover keeps the plaintext resolvers too: netd's dnsproxyd may outlive
+       * system_server, but publishing the block's DNS servers keeps UDP fallback and
+       * idroid-dns working if the Android resolver state goes away. */
+      block_private = 0;
       in_dns = 0;
     } else if (strstr(line, "DNS servers:")) {
       in_dns = 1;

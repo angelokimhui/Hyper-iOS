@@ -11,12 +11,18 @@ hyper-ios-ikernel-<ref>.tar.gz
 ├── runtime.manifest      # runtime_format=1, name=ikernel, version, arch=arm64, sha256, license, source_*
 ├── SOURCE.txt            # upstream repo, ref, exact commit, build + GPL notice
 ├── LICENSE.ikernel       # upstream iDroid GPL-3.0-or-later license text
-└── bin/
-    ├── ikernel           # stripped arm64 Android binary built with NDK 29 (android-33)
-    └── fwprep            # iDroid firmware preparation tool (arm64 Android, Go + cgo)
+├── bin/
+│   ├── ikernel           # stripped arm64 Android binary built with NDK 29 (android-33)
+│   ├── fwprep            # iDroid firmware preparation tool (arm64 Android, Go + cgo)
+│   ├── hyperios-panel    # root KMS/evdev relay + battery/cellular bridge (MIT)
+│   └── hyperios-hostlinks# audio, network/Wi-Fi, cellular and camera host bridges (MIT)
+└── share/guest/
+    ├── audio/iDroidAudio.driver/{iDroidAudio,Info.plist}
+    ├── daemons/{idroid-dns,idroid-cellular}
+    └── camera/{ISP.mediacapture,idroid-camera-zoom.dylib}
 ```
 
-Optional entries accepted by the installer: `bin/ikernel-gpuhost`, `lib/**`, `share/**`, `LICENSE*`, `SOURCE*`. `runtime.manifest` also pins `fwprep_sha256`; the installer verifies and chmods `bin/fwprep` when present.
+Optional entries accepted by the installer: `bin/ikernel-gpuhost`, `bin/hyperios-panel`, `bin/hyperios-hostlinks`, `lib/**`, `share/**`, `LICENSE*`, `SOURCE*`. `runtime.manifest` pins each shipped binary with `fwprep_sha256`, `panel_sha256`, `hostlinks_sha256`, `guest_audio_sha256`, `guest_audio_plist_sha256`, `guest_dns_sha256`, `guest_cellular_sha256`, `guest_camera_sha256` and `guest_camera_zoom_sha256`; the installer verifies every present hash before staging. The manual `ikernel-runtime` workflow builds the Android binaries on Ubuntu (NDK 29) and the arm64e guest helpers from the fork's `guest/` sources on a macOS runner with Xcode's iPhoneOS SDK.
 
 The Hyper iOS iDroid fork's `main` carries the iKernel panel-link changes directly in `kernel/` (no build-time source patching in the workflow): `kernel/hostlink.h` raises `kMaxFps` from 60 to 120, and an opt-in `IDPF` panel-link handshake carries the relay's dumb-buffer pitch so raw BGRA8 rows are padded to that stride (`IDFR` frames) and flat-received straight into the relay mmap. When the guest stride matches the relay pitch, the held front surface is sent directly by the double-buffered writer thread (no user-space scan copy); otherwise the fast scan fuses NEON copy with a cheap per-row hash. Panel-link sockets use larger buffers with `TCP_NODELAY`. The legacy hosted app path remains swizzled RGBA. Upstream iDroid changes are merged into the fork's `main` separately.
 
@@ -38,12 +44,15 @@ Runtime settings (`config/ikernel.conf`) can be edited in the app's **Settings**
 ```
 /data/local/tmp/hyperios/
 ├── bin/hyperios-launch        # installed from scripts/hyperios-launch
+├── bin/hyperios-panel         # KMS/evdev relay, battery + IDCL bridge
+├── bin/hyperios-hostlinks     # audio/network/Wi-Fi/cellular/camera relays
 ├── runtime/
 │   ├── bin/ikernel            # iDroid iKernel
 │   ├── bin/ikernel-gpuhost    # optional GPU host helper
 │   ├── runtime.manifest
 │   ├── LICENSE.ikernel
-│   └── SOURCE.txt
+│   ├── SOURCE.txt
+│   └── share/guest/…          # guest HAL/drivers staged into image/root per takeover
 ├── config/ikernel.conf        # strict KEY=VALUE config, generated once
 ├── image/
 │   ├── manifest.json          # user-prepared image set manifest
@@ -69,6 +78,8 @@ runtime/bin/ikernel --root $STAGE/image/root \
   /sbin/launchd
 ```
 
+`audio_socket` and `wifi_socket` default to `$STAGE/logs/audio.sock` and `$STAGE/logs/wifi.sock`; set them to empty in `config/ikernel.conf` to disable those links. In takeover mode the supervisor stages the guest helpers from `runtime/share/guest/` into `image/root/`, runs `fwprep job -root … -lockscreen yes`, configures the D27 camera profile with `fwprep camera`, and starts `bin/hyperios-hostlinks` bridges for audio (AAudio playback + `IDVL` volume), network/Wi-Fi (`network-v4`/`network-dns` + `IDWF`/`IDWS`), and camera (`camera.sock` modes 5/6/7/10). `hyperios-panel --battery-bridge` also forwards the `IDCL` SIM record written by `--cellular-snapshot` before the framework stops.
+
 The child iKernel PID is written to `logs/session.pid` and cleaned up on exit. `hyperios-ctl.sh return` sends only `SIGTERM` to a live PID whose cmdline contains `ikernel`/`hyperios`.
 
 Useful commands:
@@ -79,10 +90,10 @@ su -c 'HYPERIOS_ENABLE_SWITCH=1 sh scripts/hyperios-ctl.sh switch'
 su -c 'sh scripts/hyperios-ctl.sh return'
 ```
 
-## Still missing for a first visible boot
+## Still missing
 
-1. **Hostlink relays and session foreground service.** iDroid's `ikernel` renders through hostlink panel sockets, not directly to DRM/KMS; audio, battery, Wi-Fi and Bluetooth use their own hostlink sockets. On the Xiaomi 15 the app needs relays for panel/touch (eventually DRM/KMS + evdev or a Surface/layer) and the other services, plus an Android foreground service so the app process is not frozen while iKernel runs. The app can already launch iKernel from the ready dialog (`switch --confirmed`) and Return while the session runs, but keep the app open until the foreground service exists.
-2. **First hardware validation.** No iKernel session has been run on the Xiaomi 15 yet; the workflow builds the upstream binaries, image initialization is covered by offline fake-fwprep tests, and the real fwprep run still needs to be validated.
+1. **Hosted-mode foreground relays.** Takeover mode now has root-side panel, battery, audio, Wi-Fi/network, mobile-data status and camera bridges. Hosted mode (`takeover=0`) still only serves the panel socket from the app; it has no foreground service for audio/Wi-Fi/camera/BT relays yet.
+2. **Remaining subsystems.** Bluetooth HCI audio/transport, microphone capture, haptics actuator/vibrator, torch and power/thermal hints are not ported yet. Camera hardware AVC recording (camera.sock mode 8) is declined so iOS falls back to its software encoder.
 
 ## Legal
 

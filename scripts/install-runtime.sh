@@ -350,7 +350,7 @@ if [ -x "$STAGE/bin/hyperios-hostlinks" ]; then
 else
   say "host_bridge=missing (audio/Wi-Fi/network/camera bridges need the updated runtime package)"
 fi
-if [ -f "$STAGE/runtime/share/guest/audio/iDroidAudio.driver/iDroidAudio" ]; then
+if [ -d "$STAGE/runtime/share/guest" ] && find "$STAGE/runtime/share/guest" -type f 2>/dev/null | grep -q .; then
   say "guest_helpers=packaged"
 else
   say "guest_helpers=missing"

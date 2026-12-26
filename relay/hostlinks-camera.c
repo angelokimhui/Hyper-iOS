@@ -16,6 +16,8 @@
 #include <camera/NdkCameraMetadata.h>
 #include <camera/NdkCameraMetadataTags.h>
 #include <camera/NdkCaptureRequest.h>
+#include <android/hardware_buffer.h>
+#include <android/native_window.h>
 #include <media/NdkImage.h>
 #include <media/NdkImageReader.h>
 
@@ -38,6 +40,9 @@
 #define MAX_CAMERAS 16
 #define MAX_SIZES 96
 #define CAMERA_MAGIC_STREAM 0
+
+extern void ABinderProcess_startThreadPool(void);
+extern void ABinderProcess_setThreadPoolMaxThreadCount(unsigned int);
 
 struct SizeWH {
   int w, h;
@@ -292,6 +297,9 @@ struct CameraStream {
   ACameraOutputTarget *preview_target;
   ACameraOutputTarget *still_target;
 
+  ACameraCaptureSession_stateCallbacks session_cb;
+  ACameraDevice_StateCallbacks device_cb;
+
   pthread_mutex_t lock;
   pthread_cond_t cond;
   int session_ready;
@@ -309,6 +317,8 @@ struct CameraStream {
   struct StillNode *still_head, *still_tail;
   pthread_t sender;
   int sender_started;
+  pthread_t poller;
+  int poller_started;
   atomic_int frames_sent;
 
   int64_t pending_still_ts;
@@ -496,6 +506,71 @@ static void enqueue_preview(struct CameraStream *s, uint8_t *data, size_t len) {
   pthread_mutex_unlock(&s->q_lock);
 }
 
+static uint8_t *take_preview_buffer(struct CameraStream *s);
+static void process_preview_image(struct CameraStream *s, AImage *image) {
+  size_t need = 9 + nv12_size(s->info.preview_w, s->info.preview_h);
+  int is_still = 0;
+  if (!s->still_reader) {
+    int64_t ts = 0;
+    AImage_getTimestamp(image, &ts);
+    pthread_mutex_lock(&s->lock);
+    if (s->have_still_ts && ts == s->pending_still_ts) {
+      s->have_still_ts = 0;
+      is_still = 1;
+    }
+    pthread_mutex_unlock(&s->lock);
+  }
+  uint8_t *buf = is_still ? malloc(need) : take_preview_buffer(s);
+  if (buf && convert_image(image, buf, is_still ? 1 : 0, NULL) == 0) {
+    if (is_still) enqueue_still(s, buf, need);
+    else enqueue_preview(s, buf, need);
+  } else {
+    free(buf);
+  }
+}
+
+static void *image_poller(void *arg) {
+  struct CameraStream *s = arg;
+  for (;;) {
+    pthread_mutex_lock(&s->q_lock);
+    int stop = s->q_stop;
+    pthread_mutex_unlock(&s->q_lock);
+    if (stop || hl_stop) break;
+    int got = 0;
+    if (s->preview_reader) {
+      AImage *img = NULL;
+      if (s->still_reader) {
+        if (AImageReader_acquireLatestImage(s->preview_reader, &img) == AMEDIA_OK && img) {
+          process_preview_image(s, img);
+          AImage_delete(img);
+          got = 1;
+        }
+      } else {
+        for (int n = 0; n < 4; n++) {
+          img = NULL;
+          if (AImageReader_acquireNextImage(s->preview_reader, &img) != AMEDIA_OK || !img) break;
+          process_preview_image(s, img);
+          AImage_delete(img);
+          got = 1;
+        }
+      }
+    }
+    if (s->still_reader) {
+      AImage *img = NULL;
+      if (AImageReader_acquireNextImage(s->still_reader, &img) == AMEDIA_OK && img) {
+        size_t need = 9 + nv12_size(s->info.still_w, s->info.still_h);
+        uint8_t *buf = malloc(need);
+        if (buf && convert_image(img, buf, 1, NULL) == 0) enqueue_still(s, buf, need);
+        else free(buf);
+        AImage_delete(img);
+        got = 1;
+      }
+    }
+    if (!got) usleep(4000);
+  }
+  return NULL;
+}
+
 static uint8_t *take_preview_buffer(struct CameraStream *s) {
   uint8_t *buf = NULL;
   pthread_mutex_lock(&s->q_lock);
@@ -508,59 +583,6 @@ static uint8_t *take_preview_buffer(struct CameraStream *s) {
   }
   pthread_mutex_unlock(&s->q_lock);
   return buf;
-}
-
-static void preview_listener(void *context, AImageReader *reader) {
-  struct CameraStream *s = context;
-  size_t need = 9 + nv12_size(s->info.preview_w, s->info.preview_h);
-  if (!s->still_reader) {
-    /* Single shared reader: take every queued image in order and tag the one
-     * whose timestamp matches the still capture's onCaptureStarted timestamp. */
-    for (;;) {
-      AImage *image = NULL;
-      if (AImageReader_acquireNextImage(reader, &image) != AMEDIA_OK || !image) break;
-      int64_t ts = 0;
-      AImage_getTimestamp(image, &ts);
-      int is_still = 0;
-      pthread_mutex_lock(&s->lock);
-      if (s->have_still_ts && ts == s->pending_still_ts) {
-        s->have_still_ts = 0;
-        is_still = 1;
-      }
-      pthread_mutex_unlock(&s->lock);
-      size_t len = 9 + nv12_size(is_still ? s->info.preview_w : s->info.preview_w,
-                                 is_still ? s->info.preview_h : s->info.preview_h);
-      uint8_t *buf = is_still ? malloc(len) : take_preview_buffer(s);
-      if (buf && convert_image(image, buf, is_still ? 1 : 0, NULL) == 0) {
-        if (is_still) enqueue_still(s, buf, len);
-        else enqueue_preview(s, buf, need);
-      } else {
-        free(buf);
-      }
-      AImage_delete(image);
-    }
-    return;
-  }
-  AImage *image = NULL;
-  if (AImageReader_acquireLatestImage(reader, &image) != AMEDIA_OK || !image) return;
-  uint8_t *buf = take_preview_buffer(s);
-  if (buf && convert_image(image, buf, 0, NULL) == 0) {
-    enqueue_preview(s, buf, need);
-  } else {
-    free(buf);
-  }
-  AImage_delete(image);
-}
-
-static void still_listener(void *context, AImageReader *reader) {
-  struct CameraStream *s = context;
-  AImage *image = NULL;
-  if (AImageReader_acquireNextImage(reader, &image) != AMEDIA_OK || !image) return;
-  size_t need = 9 + nv12_size(s->info.still_w, s->info.still_h);
-  uint8_t *buf = malloc(need);
-  if (buf && convert_image(image, buf, 1, NULL) == 0) enqueue_still(s, buf, need);
-  else free(buf);
-  AImage_delete(image);
 }
 
 static void session_on_ready(void *context, ACameraCaptureSession *session) {
@@ -730,6 +752,7 @@ static void cleanup_stream(struct CameraStream *s) {
   pthread_mutex_unlock(&s->q_lock);
   shutdown(s->fd, SHUT_RDWR);
   if (s->sender_started) pthread_join(s->sender, NULL);
+  if (s->poller_started) pthread_join(s->poller, NULL);
 
   pthread_mutex_lock(&s->api_lock);
   if (s->session) {
@@ -744,15 +767,17 @@ static void cleanup_stream(struct CameraStream *s) {
   pthread_mutex_unlock(&s->api_lock);
 
   if (s->preview_reader) {
-    AImageReader_setImageListener(s->preview_reader, NULL);
     AImageReader_delete(s->preview_reader);
     s->preview_reader = NULL;
   }
   if (s->still_reader) {
-    AImageReader_setImageListener(s->still_reader, NULL);
     AImageReader_delete(s->still_reader);
     s->still_reader = NULL;
   }
+  if (s->preview_window) { ANativeWindow_release(s->preview_window); s->preview_window = NULL; }
+  if (s->still_window) { ANativeWindow_release(s->still_window); s->still_window = NULL; }
+  if (s->preview_window) { ANativeWindow_release(s->preview_window); s->preview_window = NULL; }
+  if (s->still_window) { ANativeWindow_release(s->still_window); s->still_window = NULL; }
   if (s->outputs) {
     ACaptureSessionOutputContainer_free(s->outputs);
     s->outputs = NULL;
@@ -798,26 +823,27 @@ static int create_readers_and_session(struct CameraStream *s, int with_still) {
   s->outputs = NULL;
   s->preview_output = s->still_output = NULL;
   s->preview_target = s->still_target = NULL;
-  if (AImageReader_new(s->info.preview_w, s->info.preview_h, AIMAGE_FORMAT_YUV_420_888, 3,
-                       &s->preview_reader) != AMEDIA_OK ||
+  if (AImageReader_newWithUsage(s->info.preview_w, s->info.preview_h, AIMAGE_FORMAT_YUV_420_888,
+                                AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN, 3,
+                                &s->preview_reader) != AMEDIA_OK ||
       !s->preview_reader) {
     fprintf(stderr, "camera: preview reader failed\n");
     return -1;
   }
   AImageReader_getWindow(s->preview_reader, &s->preview_window);
-  AImageReader_ImageListener pl = {s, preview_listener};
-  AImageReader_setImageListener(s->preview_reader, &pl);
+  if (s->preview_window) ANativeWindow_acquire(s->preview_window);
   if (with_still) {
-    if (AImageReader_new(s->info.still_w, s->info.still_h, AIMAGE_FORMAT_YUV_420_888, 2,
-                         &s->still_reader) != AMEDIA_OK ||
+    if (AImageReader_newWithUsage(s->info.still_w, s->info.still_h, AIMAGE_FORMAT_YUV_420_888,
+                                  AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN, 2,
+                                  &s->still_reader) != AMEDIA_OK ||
         !s->still_reader) {
       fprintf(stderr, "camera: still reader failed, using preview stream\n");
       with_still = 0;
       s->still_reader = NULL;
     } else {
       AImageReader_getWindow(s->still_reader, &s->still_window);
-      AImageReader_ImageListener sl = {s, still_listener};
-      AImageReader_setImageListener(s->still_reader, &sl);
+      if (s->still_window) ANativeWindow_acquire(s->still_window);
+
     }
   }
   if (ACaptureSessionOutputContainer_create(&s->outputs) != ACAMERA_OK) return -1;
@@ -835,32 +861,23 @@ static int create_readers_and_session(struct CameraStream *s, int with_still) {
   s->session_ready = 0;
   s->session_closed = 0;
   pthread_mutex_unlock(&s->lock);
-  ACameraCaptureSession_stateCallbacks cb;
-  memset(&cb, 0, sizeof cb);
-  cb.context = s;
-  cb.onReady = session_on_ready;
-  cb.onClosed = session_on_closed;
-  cb.onActive = session_on_active;
-  camera_status_t rc = ACameraDevice_createCaptureSession(s->device, s->outputs, &cb, &s->session);
+  memset(&s->session_cb, 0, sizeof s->session_cb);
+  s->session_cb.context = s;
+  s->session_cb.onReady = session_on_ready;
+  s->session_cb.onClosed = session_on_closed;
+  s->session_cb.onActive = session_on_active;
+  /* The NDK createCaptureSession call is synchronous: it returns once the
+   * configured session is installed (the state callbacks only report later
+   * ready/active/closed transitions). */
+  camera_status_t rc = ACameraDevice_createCaptureSession(s->device, s->outputs, &s->session_cb, &s->session);
   if (rc != ACAMERA_OK || !s->session) {
     fprintf(stderr, "camera: createCaptureSession failed (%d)\n", (int)rc);
     s->session = NULL;
     return -1;
   }
-  struct timespec deadline;
-  clock_gettime(CLOCK_REALTIME, &deadline);
-  deadline.tv_sec += 4;
   pthread_mutex_lock(&s->lock);
-  while (!s->session_ready && !s->camera_error) {
-    int w = pthread_cond_timedwait(&s->cond, &s->lock, &deadline);
-    if (w == ETIMEDOUT) break;
-  }
-  int ok = s->session_ready && !s->camera_error;
+  s->session_ready = 1;
   pthread_mutex_unlock(&s->lock);
-  if (!ok) {
-    fprintf(stderr, "camera: session did not become ready\n");
-    return -1;
-  }
   return 0;
 }
 
@@ -870,12 +887,10 @@ static void reset_session_resources(struct CameraStream *s) {
     s->session = NULL;
   }
   if (s->preview_reader) {
-    AImageReader_setImageListener(s->preview_reader, NULL);
     AImageReader_delete(s->preview_reader);
     s->preview_reader = NULL;
   }
   if (s->still_reader) {
-    AImageReader_setImageListener(s->still_reader, NULL);
     AImageReader_delete(s->still_reader);
     s->still_reader = NULL;
   }
@@ -949,12 +964,11 @@ static void *handle_stream_connection(void *arg) {
   else s->base_zoom = 1.0f;
   s->current_zoom = s->base_zoom;
 
-  ACameraDevice_StateCallbacks dcb;
-  memset(&dcb, 0, sizeof dcb);
-  dcb.context = s;
-  dcb.onDisconnected = device_on_disconnected;
-  dcb.onError = device_on_error;
-  camera_status_t rc = ACameraManager_openCamera(s->manager, s->info.id, &dcb, &s->device);
+  memset(&s->device_cb, 0, sizeof s->device_cb);
+  s->device_cb.context = s;
+  s->device_cb.onDisconnected = device_on_disconnected;
+  s->device_cb.onError = device_on_error;
+  camera_status_t rc = ACameraManager_openCamera(s->manager, s->info.id, &s->device_cb, &s->device);
   if (rc != ACAMERA_OK || !s->device) {
     fprintf(stderr, "camera: openCamera %s failed (%d)\n", s->info.id, (int)rc);
     s->device = NULL;
@@ -1000,6 +1014,7 @@ static void *handle_stream_connection(void *arg) {
   }
   atomic_store(&s->frames_sent, 0);
   if (pthread_create(&s->sender, NULL, sender_thread, s) == 0) s->sender_started = 1;
+  if (pthread_create(&s->poller, NULL, image_poller, s) == 0) s->poller_started = 1;
 
   pthread_mutex_lock(&g_active_lock);
   g_active_stream = s;
@@ -1142,6 +1157,8 @@ static struct CameraStream *alloc_stream(int fd, ACameraManager *manager) {
 }
 
 int hostlinks_camera_bridge(const char *socket_path) {
+  ABinderProcess_setThreadPoolMaxThreadCount(4);
+  ABinderProcess_startThreadPool();
   if (!socket_path || !socket_path[0] || strlen(socket_path) >= sizeof(((struct sockaddr_un *)0)->sun_path)) {
     fprintf(stderr, "camera: invalid socket path\n");
     return 2;
@@ -1214,6 +1231,8 @@ static double effective_pixel_size_um(const struct CameraInfo *c, int w, int h) 
 }
 
 int hostlinks_camera_capabilities(const char *json_path) {
+  ABinderProcess_setThreadPoolMaxThreadCount(2);
+  ABinderProcess_startThreadPool();
   if (!json_path || !json_path[0]) return 2;
   ACameraManager *manager = ACameraManager_create();
   if (!manager) {

@@ -280,6 +280,48 @@ out=$(HYPERIOS_STAGE="$TMP/stage-runtime-panel-bad" HYPERIOS_ALLOW_CUSTOM_STAGE=
 check_eq "bad panel hash refused" "2" "$rc"
 check_contains "bad panel hash names mismatch" "bin/hyperios-panel sha256 mismatch" "$out"
 
+# Host bridges and guest helpers in a runtime package are hash-checked too.
+RT_HOST="$TMP/runtime-host"
+make_runtime_pkg "$RT_HOST" "test-host-1"
+printf '#!/bin/sh\necho fake host bridge\n' > "$RT_HOST/bin/hyperios-hostlinks"
+chmod +x "$RT_HOST/bin/hyperios-hostlinks"
+host_sha=$(sha256_file "$RT_HOST/bin/hyperios-hostlinks")
+printf 'hostlinks_sha256=%s\n' "$host_sha" >> "$RT_HOST/runtime.manifest"
+HOST_STAGE="$TMP/stage-runtime-host"
+out=$(HYPERIOS_STAGE="$HOST_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$CTL" install-runtime "$RT_HOST" 2>&1); rc=$?
+check_eq "host bridge runtime install succeeds" "0" "$rc"
+check_contains "host bridge runtime reports installed" "host_bridge=installed" "$out"
+check_eq "host bridge staged executable in bin" "yes" "$(if [ -x "$HOST_STAGE/bin/hyperios-hostlinks" ]; then echo yes; else echo no; fi)"
+RT_HOST_BAD="$TMP/runtime-host-bad"
+make_runtime_pkg "$RT_HOST_BAD" "test-host-bad"
+printf '#!/bin/sh\necho fake host bridge\n' > "$RT_HOST_BAD/bin/hyperios-hostlinks"
+chmod +x "$RT_HOST_BAD/bin/hyperios-hostlinks"
+printf 'hostlinks_sha256=0000000000000000000000000000000000000000000000000000000000000000\n' >> "$RT_HOST_BAD/runtime.manifest"
+out=$(HYPERIOS_STAGE="$TMP/stage-runtime-host-bad" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$CTL" install-runtime "$RT_HOST_BAD" 2>&1); rc=$?
+check_eq "bad host bridge hash refused" "2" "$rc"
+check_contains "bad host bridge hash names mismatch" "bin/hyperios-hostlinks sha256 mismatch" "$out"
+
+RT_GUEST="$TMP/runtime-guest"
+make_runtime_pkg "$RT_GUEST" "test-guest-1"
+mkdir -p "$RT_GUEST/share/guest/daemons"
+printf 'fake dns daemon\n' > "$RT_GUEST/share/guest/daemons/idroid-dns"
+dns_sha=$(sha256_file "$RT_GUEST/share/guest/daemons/idroid-dns")
+printf 'guest_dns_sha256=%s\n' "$dns_sha" >> "$RT_GUEST/runtime.manifest"
+tar -czf "$TMP/runtime-guest.tgz" -C "$RT_GUEST" runtime.manifest LICENSE.ikernel bin share
+GUEST_STAGE="$TMP/stage-runtime-guest"
+out=$(HYPERIOS_STAGE="$GUEST_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$CTL" install-runtime "$TMP/runtime-guest.tgz" 2>&1); rc=$?
+check_eq "guest helper tar runtime install succeeds" "0" "$rc"
+check_contains "guest helper tar reports packaged" "guest_helpers=packaged" "$out"
+check_eq "guest dns staged under runtime/share" "yes" "$(if [ -f "$GUEST_STAGE/runtime/share/guest/daemons/idroid-dns" ]; then echo yes; else echo no; fi)"
+RT_GUEST_BAD="$TMP/runtime-guest-bad"
+make_runtime_pkg "$RT_GUEST_BAD" "test-guest-bad"
+mkdir -p "$RT_GUEST_BAD/share/guest/daemons"
+printf 'fake dns daemon\n' > "$RT_GUEST_BAD/share/guest/daemons/idroid-dns"
+printf 'guest_dns_sha256=0000000000000000000000000000000000000000000000000000000000000000\n' >> "$RT_GUEST_BAD/runtime.manifest"
+out=$(HYPERIOS_STAGE="$TMP/stage-runtime-guest-bad" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$CTL" install-runtime "$RT_GUEST_BAD" 2>&1); rc=$?
+check_eq "bad guest helper hash refused" "2" "$rc"
+check_contains "bad guest helper hash names mismatch" "guest dns sha256 mismatch" "$out"
+
 mkdir -p "$TMP/traversal-src/sub"
 printf 'escape\n' > "$TMP/traversal-src/escape.txt"
 tar -czPf "$TMP/runtime-traversal.tgz" -C "$TMP/traversal-src/sub" ../escape.txt
@@ -295,6 +337,8 @@ check_contains "config-get marks defaults" "source=defaults" "$out"
 check_contains "config-get has display default" "phone_display=1170x2604@3" "$out"
 check_contains "config-get has takeover default enabled" "takeover=1" "$out"
 check_contains "config-get has battery socket default" "battery_socket=$CFG_STAGE/logs/battery.sock" "$out"
+check_contains "config-get has audio socket default" "audio_socket=$CFG_STAGE/logs/audio.sock" "$out"
+check_contains "config-get has wifi socket default" "wifi_socket=$CFG_STAGE/logs/wifi.sock" "$out"
 out=$(HYPERIOS_STAGE="$CFG_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$CTL" config-set phone_display=1200x2670@2 dynamic_island=always home_cores=0 takeover=0 gpu="$CFG_STAGE/logs/gpu.sock" 2>&1); rc=$?
 check_eq "config-set succeeds" "0" "$rc"
 check_contains "config-set reports update" "config=updated" "$out"

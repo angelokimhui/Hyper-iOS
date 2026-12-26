@@ -993,9 +993,11 @@ public class MainActivity extends Activity {
         cardHeader(bridges, "Hardware bridges", "Xiaomi 15", COL_ORANGE);
         row(bridges, "Display & touch", "1200×2670@120 · Xiaomi_Touch_Input_0 · keys never grabbed", "Found", COL_GREEN, false);
         row(bridges, "GPU", "Adreno 830 v2 · /dev/kgsl-3d0 · /dev/udmabuf", "Found", COL_GREEN, false);
-        row(bridges, "Wi-Fi & Bluetooth", "wlan0 · cnss_pci · IWifi · IBluetoothHci", "Pending", COL_AMBER, false);
-        row(bridges, "Mobile data", "rmnet · AIDL radio slot1/2 · QRTR/QMI", "Pending", COL_AMBER, false);
-        row(bridges, "Audio & camera", "sun-mtp-snd-card · ICameraProvider", "Pending", COL_AMBER, false);
+        row(bridges, "Wi-Fi", "wlan0 · IDWF/IDWS · network-v4/dns · idroid-dns", "Takeover", COL_GREEN, false);
+        row(bridges, "Mobile data", "rmnet · network-v4/dns · IDCL dual-SIM status", "Takeover", COL_GREEN, false);
+        row(bridges, "Sound", "sun-mtp-snd-card · AAudio IDAU/IDVL", "Takeover", COL_GREEN, false);
+        row(bridges, "Camera", "Camera2 NDK · NV12 provider · zoom/flash", "Takeover", COL_GREEN, false);
+        row(bridges, "Bluetooth", "cnss_pci · IBluetoothHci", "Pending", COL_AMBER, false);
         row(bridges, "Sensors, power & haptics", "ISensors · qcom-hv-haptics · battery", "Pending", COL_AMBER, true);
         TextView note = textView("A node or HAL service is not proof of a working bridge.", 11f, COL_ON_SURFACE_MUTED, FONT);
         bridges.addView(note, margins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 8, 0, 2));
