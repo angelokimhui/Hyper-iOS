@@ -194,5 +194,60 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Hyper-iOS-release
-          path: app/app/build/outputs/apk/release/app-release.apk
+          path: |
+            app/app/build/outputs/apk/release/app-release.apk
+            app/app/build/outputs/apk/release/output-metadata.json
           if-no-files-found: error
+
+  publish-ci:
+    name: Publish rolling CI release APK
+    needs: [plan, android]
+    # Only when the APK job ran successfully on main (push or manual dispatch).
+    # Pull requests never get a write token or publish anything.
+    if: >-
+      needs.android.result == 'success' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download built release APK
+        uses: actions/download-artifact@v4
+        with:
+          name: Hyper-iOS-release
+          path: dist-ci
+
+      - name: Prepare rolling APK names and checksum
+        run: |
+          set -eu
+          cd dist-ci
+          ls -lh
+          mv app-release.apk Hyper-iOS-ci.apk
+          sha256sum Hyper-iOS-ci.apk > Hyper-iOS-ci.apk.sha256
+          cat Hyper-iOS-ci.apk.sha256
+
+      - name: Publish rolling prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          apk="dist-ci/Hyper-iOS-ci.apk"
+          meta="dist-ci/output-metadata.json"
+          version=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["elements"][0]["versionName"])' "$meta")
+          code=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["elements"][0]["versionCode"])' "$meta")
+          tag="ci-latest"
+          notes="Rolling CI build from main commit ${GITHUB_SHA} (versionName ${version}, versionCode ${code}). Prerelease snapshot, not the versioned release; for tagged builds use Releases. Source: https://github.com/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA}"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$tag" "$apk" dist-ci/Hyper-iOS-ci.apk.sha256 --clobber --repo "$GITHUB_REPOSITORY"
+            gh release edit "$tag" --title "Hyper iOS CI build (latest main)" --notes "$notes" --prerelease --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$tag" "$apk" dist-ci/Hyper-iOS-ci.apk.sha256 \
+              --target "$GITHUB_SHA" \
+              --title "Hyper iOS CI build (latest main)" \
+              --prerelease \
+              --notes "$notes" \
+              --repo "$GITHUB_REPOSITORY"
+          fi
+          echo "Published: https://github.com/${GITHUB_REPOSITORY}/releases/tag/${tag}"

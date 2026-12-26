@@ -2,6 +2,10 @@
 
 ## 0.2.2 — 2026-12-26
 
+### CI
+
+- `.github/workflows/ci.yml` now adds a `publish-ci` job: when the APK job runs successfully on `main` (push or manual dispatch), the release-signed APK is published to rolling prerelease tag `ci-latest` as `Hyper-iOS-ci.apk` + `.sha256` (and release metadata in the notes). PRs never publish.
+
 ### Changed
 
 - **App icon:** mirrored horizontally (bite on the left) and changed into an original two-leaf fruit mark instead of a single-leaf silhouette, keeping the Xiaomi-style orange squircle background. App version 0.2.2 (versionCode 4).
