@@ -79,7 +79,7 @@ su -c 'sh scripts/hyperios-ctl.sh return'
 
 ## Still missing for a first visible boot
 
-1. **Hostlink relays and session foreground service.** iDroid's `ikernel` renders through hostlink panel sockets, not directly to DRM/KMS; audio, battery, Wi-Fi and Bluetooth use their own hostlink sockets. On the Xiaomi 15 the app needs relays for panel/touch (eventually DRM/KMS + evdev or a Surface/layer) and the other services, plus an Android foreground service so the app process is not frozen while iKernel runs. The app's **Switch to iOS** therefore stays a preflight gate for now.
+1. **Hostlink relays and session foreground service.** iDroid's `ikernel` renders through hostlink panel sockets, not directly to DRM/KMS; audio, battery, Wi-Fi and Bluetooth use their own hostlink sockets. On the Xiaomi 15 the app needs relays for panel/touch (eventually DRM/KMS + evdev or a Surface/layer) and the other services, plus an Android foreground service so the app process is not frozen while iKernel runs. The app can already launch iKernel from the ready dialog (`switch --confirmed`) and Return while the session runs, but keep the app open until the foreground service exists.
 2. **First hardware validation.** No iKernel session has been run on the Xiaomi 15 yet; the workflow builds the upstream binaries, image initialization is covered by offline fake-fwprep tests, and the real fwprep run still needs to be validated.
 
 ## Legal

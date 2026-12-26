@@ -288,8 +288,12 @@ cmd_switch() {
     say "switch=refused (preflight is not ready; nothing was changed)"
     return 3
   fi
-  if [ "${HYPERIOS_ENABLE_SWITCH:-0}" != "1" ]; then
-    say "switch=refused (set HYPERIOS_ENABLE_SWITCH=1 to arm the staged runtime)"
+  _armed="${HYPERIOS_ENABLE_SWITCH:-0}"
+  if [ "${1:-}" = "--confirmed" ]; then
+    _armed=1
+  fi
+  if [ "$_armed" != "1" ]; then
+    say "switch=refused (set HYPERIOS_ENABLE_SWITCH=1, or pass --confirmed after the app confirmation)"
     return 4
   fi
   assert_safe_path "$STAGE/bin/hyperios-launch" || return 2
@@ -344,7 +348,7 @@ usage: $0 <command>
   init-image [--reset]   Verify the IPSW in Downloads and build image/root with iDroid fwprep
   config-get             Print config/ikernel.conf (stage only; defaults if missing)
   config-set KEY=VALUE   Validate + write config/ikernel.conf inside the stage (allowlisted keys)
-  switch                 Run preflight, then exec the staged iKernel launcher
+  switch [--confirmed]   Run preflight, then exec the staged iKernel launcher
   return                 SIGTERM the session pid recorded in $STAGE/logs/session.pid
   assert-safe-path PATH  Exit 0 only when PATH is inside the stage and safe
   version                Print the version
@@ -373,7 +377,7 @@ _main() {
     init-image) cmd_init_image "$@" ;;
     config-get) cmd_config_get ;;
     config-set) cmd_config_set "$@" ;;
-    switch) cmd_switch ;;
+    switch) cmd_switch "$@" ;;
     return) cmd_return ;;
     assert-safe-path) cmd_assert_path "$@" ;;
     version) say "hyper-ios-ctl version=$VERSION" ;;

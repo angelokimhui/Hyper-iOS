@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.0 — 2026-12-26
+
+### Added / Changed
+
+- **In-app switch (no Termux required):** when preflight is ready, **Switch to iOS** opens a “Ready to switch” dialog with a **Switch to iOS** button that runs `hyperios-ctl.sh switch --confirmed` directly from the app, streams launcher output into Logs, and keeps **Return to HyperOS** active during the session (runs on a separate executor so it can SIGTERM the recorded iKernel PID). The Termux instruction was removed from the dialog. `hyperios-ctl.sh switch` accepts `--confirmed` as the app-confirmation equivalent of `HYPERIOS_ENABLE_SWITCH=1`; the CLI still requires arming.
+- **Logs are scrollable:** the inner log box now disables parent intercept on touch, enables nested scrolling and a persistent scrollbar, so the outer page no longer steals vertical drags.
+- Note: no hostlink display/audio relays or foreground session service yet — keep the app open during a session; a visible guest UI still needs the relays.
+- App version 0.3.0 (versionCode 12).
+
 ## 0.2.9 — 2026-12-26
 
 ### Fixed

@@ -22,6 +22,7 @@ import android.os.Looper;
 import android.text.InputType;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -105,7 +106,9 @@ public class MainActivity extends Activity {
     private static final long MAX_RUNTIME_BYTES = 256L * 1024L * 1024L;
 
     private final ExecutorService io = Executors.newSingleThreadExecutor();
+    private final ExecutorService aux = Executors.newSingleThreadExecutor();
     private final Handler ui = new Handler(Looper.getMainLooper());
+    private boolean sessionRunning;
 
     private FrameLayout contentHost;
     private ScrollView iosScroll;
@@ -211,7 +214,7 @@ public class MainActivity extends Activity {
         if (!last.isEmpty()) {
             setTerminal("$ sh hyperios-ctl.sh probe\n\n" + last);
         } else {
-            setTerminal("Hyper iOS 0.2.9\n"
+            setTerminal("Hyper iOS 0.3.0\n"
                     + "Xiaomi 15 · dada · SM8750\n"
                     + "Locked bootloader / temporary root\n\n"
                     + "Nothing is running yet.\n"
@@ -307,8 +310,10 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         super.onDestroy();
         destroyed = true;
+        sessionRunning = false;
         ui.removeCallbacksAndMessages(null);
         io.shutdownNow();
+        aux.shutdownNow();
     }
 
     // ------------------------------------------------------------------ window
@@ -779,7 +784,7 @@ public class MainActivity extends Activity {
     }
 
     private void buildIosPage(DeviceFacts f) {
-        addTabHeader(iosPage, "HYPER iOS  ·  DADA", "v0.2.9", COL_PRIMARY,
+        addTabHeader(iosPage, "HYPER iOS  ·  DADA", "v0.3.0", COL_PRIMARY,
                 "Hyper iOS", "OneOS-style handoff · iDroid iKernel");
 
         // Expressive hero: compact, tonal gradient, small artwork beside the title.
@@ -1008,8 +1013,24 @@ public class MainActivity extends Activity {
         terminalOutputScroll = new ScrollView(this);
         terminalOutputScroll.setBackground(rounded(COL_TERMINAL_BG, 18, COL_TERMINAL_STROKE, 1));
         terminalOutputScroll.setFillViewport(true);
-        terminalOutputScroll.setVerticalScrollBarEnabled(false);
+        terminalOutputScroll.setNestedScrollingEnabled(true);
+        terminalOutputScroll.setVerticalScrollBarEnabled(true);
+        terminalOutputScroll.setScrollbarFadingEnabled(false);
         terminalOutputScroll.setLayoutParams(margins(ViewGroup.LayoutParams.MATCH_PARENT, dp(360), 0, 6, 0, 0));
+        // Let the log box scroll itself instead of the outer page stealing vertical drags.
+        terminalOutputScroll.setOnTouchListener((v, event) -> {
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_MOVE) {
+                if (v.getParent() != null) {
+                    v.getParent().requestDisallowInterceptTouchEvent(true);
+                }
+            } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                if (v.getParent() != null) {
+                    v.getParent().requestDisallowInterceptTouchEvent(false);
+                }
+            }
+            return false;
+        });
 
         terminal = textView("", 11f, COL_TERMINAL_TEXT, FONT_MONO);
         terminal.setLineSpacing(0, 1.1f);
@@ -1019,7 +1040,7 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         card.addView(terminalOutputScroll);
 
-        setTerminal("Hyper iOS 0.2.9\n"
+        setTerminal("Hyper iOS 0.3.0\n"
                 + "Xiaomi 15 · dada · SM8750\n"
                 + "Locked bootloader / temporary root\n\n"
                 + "Nothing is running yet.\n"
@@ -1466,8 +1487,10 @@ public class MainActivity extends Activity {
             importButton.setText(nowBusy && "import".equals(action) ? "Importing…" : "Import runtime file (.tar.gz)");
         }
         if (returnButton != null) {
-            returnButton.setEnabled(!nowBusy);
-            returnButton.setAlpha(nowBusy ? 0.45f : 1f);
+            // Return must stay usable while an iKernel session is running.
+            boolean returnEnabled = !nowBusy || "switch".equals(action) || sessionRunning;
+            returnButton.setEnabled(returnEnabled);
+            returnButton.setAlpha(returnEnabled ? 1f : 0.45f);
         }
         if (initButton != null) {
             initButton.setEnabled(!nowBusy);
@@ -2176,7 +2199,7 @@ public class MainActivity extends Activity {
     }
 
     private void confirmReturn() {
-        if (actionBusy) {
+        if (actionBusy && !sessionRunning) {
             return;
         }
         new AlertDialog.Builder(this)
@@ -2189,17 +2212,69 @@ public class MainActivity extends Activity {
     }
 
     private void runReturn() {
-        setActionBusy(true, "return");
-        setTerminal("$ sh hyperios-ctl.sh return\n\nChecking the recorded session pid…");
-        io.execute(() -> {
+        showTab(TAB_LOGS, true);
+        toast("Sending return signal…");
+        // Run on the auxiliary executor so Return still works while the switch
+        // command is blocked waiting for the iKernel session to end.
+        final ExecutorService target = sessionRunning ? aux : io;
+        target.execute(() -> {
             RootShell.Result result = ScriptStore.runScript(this, "return", true, 15);
             ui.post(() -> {
-                setActionBusy(false, "return");
+                if (destroyed) {
+                    return;
+                }
                 String header = "$ sh hyperios-ctl.sh return\n"
                         + "(exit " + result.exitCode + ", " + (result.usedRoot ? "root" : "no root") + ")\n\n";
                 setTerminal(header + result.output);
+                toast(result.exitCode == 0 ? "Return signal sent" : "No active session — see Logs");
+            });
+        });
+    }
+
+    private void runSwitch() {
+        if (actionBusy || sessionRunning) {
+            return;
+        }
+        setActionBusy(true, "switch");
+        showTab(TAB_LOGS, true);
+        sessionRunning = true;
+        final StringBuilder live = new StringBuilder();
+        live.append("$ sh scripts/hyperios-ctl.sh switch --confirmed\n\n");
+        live.append("Starting iKernel session… keep the app open. Use Return to HyperOS to stop it.\n\n");
+        setTerminal(live.toString());
+        toast("Starting iKernel session…");
+        io.execute(() -> {
+            RootShell.Result result = ScriptStore.runScriptStreaming(this, "switch --confirmed", true, 86400,
+                    line -> ui.post(() -> {
+                        if (destroyed) {
+                            return;
+                        }
+                        if (live.length() < 40000) {
+                            live.append(line).append('\n');
+                        }
+                        setTerminal(live.toString());
+                    }));
+            RootShell.Result logTail = RootShell.run(
+                    "tail -n 80 '/data/local/tmp/hyperios/logs/ikernel.log'", true, 8);
+            final String tail = logTail.exitCode == 0 ? logTail.output : "";
+            ui.post(() -> {
+                sessionRunning = false;
+                setActionBusy(false, "switch");
+                if (destroyed) {
+                    return;
+                }
+                StringBuilder out = new StringBuilder();
+                out.append("$ sh scripts/hyperios-ctl.sh switch --confirmed\n");
+                out.append("(exit ").append(result.exitCode)
+                        .append(result.timedOut ? ", timeout" : "")
+                        .append(", ").append(result.usedRoot ? "root" : "no root").append(")\n\n");
+                out.append(result.output);
+                if (!tail.isEmpty()) {
+                    out.append("\n\n--- ikernel.log (tail) ---\n").append(tail);
+                }
+                setTerminal(out.toString());
                 showTab(TAB_LOGS, true);
-                toast(result.exitCode == 0 ? "Returned to HyperOS" : "No active session — see Logs");
+                toast("iKernel session ended — see Logs");
             });
         });
     }
@@ -2219,11 +2294,15 @@ public class MainActivity extends Activity {
                 showTab(TAB_LOGS, true);
                 if (switchIntent && ready) {
                     // Only a real switch needs a confirmation dialog; plain checks just log.
-                    showDialog("Ready to switch",
-                            "Runtime and image passed preflight. The app does not launch iKernel from "
-                                    + "the background yet; from Termux run:\n\n"
-                                    + "su -c 'HYPERIOS_ENABLE_SWITCH=1 sh scripts/hyperios-ctl.sh switch'\n\n"
-                                    + "Nothing was changed and no system partition is written.");
+                    new AlertDialog.Builder(this)
+                            .setTitle("Ready to switch")
+                            .setMessage("Runtime and image passed preflight.\n\n"
+                                    + "Start the iDroid iKernel session now? Keep the app open; "
+                                    + "use Return to HyperOS to stop it. Nothing is flashed and no system "
+                                    + "partition is written.")
+                            .setNegativeButton("Cancel", null)
+                            .setPositiveButton("Switch to iOS", (dialog, which) -> runSwitch())
+                            .show();
                 } else if (switchIntent) {
                     toast("Not ready to switch — see Logs");
                 } else {
