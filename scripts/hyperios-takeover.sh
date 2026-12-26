@@ -183,6 +183,9 @@ boost_write() {
   fi
 }
 
+BOOST_GPU_FLOOR=0
+BOOST_GUARD_LAST=0
+
 boost_apply() {
   [ -f "$BOOST_STATE" ] && boost_restore
   : > "$BOOST_STATE" 2>/dev/null || { log "boost: cannot create $BOOST_STATE"; return 0; }
@@ -190,6 +193,7 @@ boost_apply() {
   boost_save_node "$CPU_POLICY0/scaling_min_freq"
   boost_save_node "$CPU_POLICY6/scaling_min_freq"
   boost_write "$GPU_DEVFREQ/min_freq" 1100000000 "gpu_min_freq"
+  [ -w "$GPU_DEVFREQ/min_freq" ] && BOOST_GPU_FLOOR=1100000000
   boost_write "$CPU_POLICY0/scaling_min_freq" 2400000 "cpu0_min_freq"
   boost_write "$CPU_POLICY6/scaling_min_freq" 3072000 "cpu6_min_freq"
 }
@@ -202,7 +206,39 @@ boost_restore() {
     printf '%s\n' "$_br_val" > "$_br_node" 2>/dev/null || true
   done < "$BOOST_STATE"
   rm -f "$BOOST_STATE" 2>/dev/null || true
+  BOOST_GPU_FLOOR=0
+  BOOST_GUARD_LAST=0
   log "boost: restored original frequency floors"
+}
+
+# Keep the full GPU boost only while the GPU zone is comfortably below throttle range;
+# step down for 2 s checks if it gets hot and step back up after it cools.
+boost_guard() {
+  [ -f "$BOOST_STATE" ] || return 0
+  _bg_now=$(date +%s 2>/dev/null || echo 0)
+  [ "$_bg_now" -gt 0 ] || return 0
+  [ $((_bg_now - BOOST_GUARD_LAST)) -ge 2 ] || return 0
+  BOOST_GUARD_LAST=$_bg_now
+  _bg_t=0
+  for _bg_z in /sys/class/thermal/thermal_zone*; do
+    case "$(cat "$_bg_z/type" 2>/dev/null || true)" in
+      gpuss-*) _bg_v=$(cat "$_bg_z/temp" 2>/dev/null || echo 0)
+        case "$_bg_v" in ''|*[!0-9]*) _bg_v=0 ;; esac
+        [ "$_bg_v" -gt "$_bg_t" ] && _bg_t=$_bg_v ;;
+    esac
+  done
+  [ "$_bg_t" -gt 0 ] || return 0
+  _bg_floor=$BOOST_GPU_FLOOR
+  if [ "$_bg_t" -ge 94000 ]; then
+    _bg_floor=734000000
+  elif [ "$_bg_t" -le 87000 ]; then
+    _bg_floor=1100000000
+  fi
+  [ "$_bg_floor" != "$BOOST_GPU_FLOOR" ] || return 0
+  if printf '%s\n' "$_bg_floor" > "$GPU_DEVFREQ/min_freq" 2>/dev/null; then
+    BOOST_GPU_FLOOR=$_bg_floor
+    log "boost: thermal guard gpuss=${_bg_t}mC -> gpu_min_freq=$_bg_floor"
+  fi
 }
 
 # Start composer -> SurfaceFlinger -> zygote and wait for ActivityManager. Used by both the
@@ -612,6 +648,9 @@ cmd_run() {
       fi
       if [ "$_gpu_up" = 1 ]; then
         log "GPU host listening (pid $GPU_PID)"
+        if renice -n -5 -p "$GPU_PID" 2>/dev/null; then
+          log "boost: GPU host nice=-5"
+        fi
       else
         log "warning: GPU host did not start; continuing with software rendering"
         if [ -n "$GPU_PID" ]; then
@@ -727,6 +766,9 @@ cmd_run() {
     "$STAGE/bin/hyperios-panel" --stage "$STAGE" --port "$_port" --connect-timeout 180 >> "$PANEL_LOG" 2>&1 &
   fi
   RELAY_PID=$!
+  if renice -n -3 -p "$RELAY_PID" 2>/dev/null; then
+    log "boost: panel relay nice=-3"
+  fi
 
   _deadline=$(( $(date +%s 2>/dev/null || echo 0) + 480 ))
   _saw_ok=0
@@ -753,6 +795,7 @@ cmd_run() {
       log "deadman: no guest frame after 8 minutes; restoring HyperOS"
       break
     fi
+    boost_guard
     sleep 0.3
   done
 }
