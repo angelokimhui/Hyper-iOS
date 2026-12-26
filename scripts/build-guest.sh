@@ -35,7 +35,7 @@ if [ ! -f "$IOS_HEADERS/AudioServerPlugIn.h" ]; then
   HAL_HEADERS="$OUT/.hal-headers"
 fi
 set -- -arch arm64e -miphoneos-version-min="$MIN_VER" \
-  -O1 -g -Wall -Wno-unused-parameter -bundle \
+  -O1 -Wall -Wno-unused-parameter -bundle \
   -framework CoreFoundation -framework CoreAudio -lobjc \
   "$FORK/guest/audio/idroid_audio.c" \
   -o "$OUT/audio/iDroidAudio.driver/iDroidAudio"
@@ -44,6 +44,7 @@ if [ -n "$HAL_HEADERS" ]; then
 fi
 xcrun -sdk iphoneos clang "$@"
 codesign -f -s - "$OUT/audio/iDroidAudio.driver/iDroidAudio"
+rm -rf "$OUT/audio/iDroidAudio.driver/iDroidAudio.dSYM"
 cp "$FORK/guest/audio/Info.plist" "$OUT/audio/iDroidAudio.driver/Info.plist"
 
 # --- DNS bridge daemon (guest/dns) ----------------------------------------

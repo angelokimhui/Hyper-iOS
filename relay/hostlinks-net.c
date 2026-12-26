@@ -107,6 +107,14 @@ static int iface_exists(const char *name) {
   return access(path, F_OK) == 0;
 }
 
+static int parse_ip_token(const char *p, struct in_addr *out) {
+  char tok[64];
+  int i = 0;
+  while (p && *p && !isspace((unsigned char)*p) && i + 1 < (int)sizeof tok) tok[i++] = *p++;
+  tok[i] = 0;
+  return i && inet_pton(AF_INET, tok, out) == 1;
+}
+
 static void read_route(struct Route *r) {
   memset(r, 0, sizeof *r);
   char *out = run_cmd("/system/bin/ip -4 route get 8.8.8.8 2>/dev/null");
@@ -124,9 +132,9 @@ static void read_route(struct Route *r) {
       if (strcmp(r->iface, "lo") && strcmp(r->iface, "dummy0") && r->iface[0]) {
         struct in_addr gw = {0}, src = {0};
         const char *via = strstr(out, " via ");
-        if (via) inet_pton(AF_INET, via + 5, &gw);
+        if (via) parse_ip_token(via + 5, &gw);
         const char *sp = strstr(out, " src ");
-        if (sp) inet_pton(AF_INET, sp + 5, &src);
+        if (sp) parse_ip_token(sp + 5, &src);
         r->gw = gw.s_addr;
         uint32_t addr = 0, mask = 0;
         struct ifaddrs *list = NULL;
