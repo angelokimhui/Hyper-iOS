@@ -2523,6 +2523,27 @@ static int battery_read_report(uint8_t out[40]) {
   return 1;
 }
 
+/* Optional cellular IDCL record written beside the battery socket by the
+ * takeover supervisor (--cellular-snapshot); sent over the same battery link. */
+static int battery_load_cellular(const char* socket_path, uint8_t out[132]) {
+  char p[700];
+  const char* slash = strrchr(socket_path, '/');
+  if (slash) {
+    size_t dlen = (size_t)(slash - socket_path);
+    if (dlen + sizeof("/cellular.bin") >= sizeof p) return 0;
+    memcpy(p, socket_path, dlen);
+    memcpy(p + dlen, "/cellular.bin", sizeof("/cellular.bin"));
+  } else {
+    snprintf(p, sizeof p, "cellular.bin");
+  }
+  FILE* f = fopen(p, "rb");
+  if (!f) return 0;
+  size_t n = fread(out, 1, 132, f);
+  fclose(f);
+  if (n != 132 || get_le32(out) != 0x4c434449u) return 0;
+  return 1;
+}
+
 static int battery_bridge_main(const char* path) {
   if (!path || !path[0]) {
     fprintf(stderr, "battery: empty socket path\n");
@@ -2549,6 +2570,8 @@ static int battery_bridge_main(const char* path) {
   int sock = -1;
   uint8_t last[40];
   int have_last = 0;
+  uint8_t last_cell[132];
+  int have_cell = 0;
   int last_status = -1;
   fprintf(stderr, "battery: bridge starting for %s\n", path);
   while (!g_stop) {
@@ -2558,6 +2581,7 @@ static int battery_bridge_main(const char* path) {
         if (connect(s, (struct sockaddr*)&sa, salen) == 0) {
           sock = s;
           have_last = 0;
+          have_cell = 0;
           fprintf(stderr, "battery: connected to %s\n", path);
         } else {
           close(s);
@@ -2592,6 +2616,18 @@ static int battery_bridge_main(const char* path) {
                 (int32_t)rd32(rep + 36));
         last_status = status;
       }
+    }
+    uint8_t cell[132];
+    if (battery_load_cellular(path, cell) &&
+        (!have_cell || memcmp(cell, last_cell, 132) != 0)) {
+      if (!write_all(sock, cell, sizeof cell)) {
+        close(sock);
+        sock = -1;
+        continue;
+      }
+      memcpy(last_cell, cell, sizeof last_cell);
+      have_cell = 1;
+      fprintf(stderr, "battery: cellular IDCL report sent\n");
     }
     struct pollfd p = { .fd = sock, .events = POLLIN };
     int pr = poll(&p, 1, 1000);

@@ -105,6 +105,21 @@ sha256_file() {
   fi
 }
 
+verify_optional_hash() {
+  _oh_file=$1
+  _oh_label=$2
+  _oh_hex=$3
+  [ -f "$_oh_file" ] || return 0
+  [ ! -L "$_oh_file" ] || refuse "$_oh_label must not be a symlink"
+  case "$_oh_hex" in
+    *[!0-9a-f]*|"") refuse "runtime manifest ${_oh_label}_sha256 must be 64 lowercase hex characters" ;;
+  esac
+  [ "${#_oh_hex}" -eq 64 ] || refuse "runtime manifest ${_oh_label}_sha256 must be 64 lowercase hex characters"
+  _oh_actual=$(sha256_file "$_oh_file") || refuse "no sha256sum/shasum available to verify $_oh_label"
+  [ "$_oh_actual" = "$_oh_hex" ] || refuse "$_oh_label sha256 mismatch (manifest $_oh_hex, file $_oh_actual)"
+}
+
+
 TMP=""
 # Invoked indirectly through trap.
 # shellcheck disable=SC2329
@@ -183,6 +198,13 @@ m_arch=$(manifest_get arch)
 m_sha=$(manifest_get sha256)
 m_fwsha=$(manifest_get fwprep_sha256)
 m_panelsha=$(manifest_get panel_sha256)
+m_hostsha=$(manifest_get hostlinks_sha256)
+m_audiosha=$(manifest_get guest_audio_sha256)
+m_audioplist=$(manifest_get guest_audio_plist_sha256)
+m_dnssha=$(manifest_get guest_dns_sha256)
+m_cellsha=$(manifest_get guest_cellular_sha256)
+m_camsha=$(manifest_get guest_camera_sha256)
+m_zoomsha=$(manifest_get guest_camera_zoom_sha256)
 m_license=$(manifest_get license)
 m_repo=$(manifest_get source_repo)
 m_ref=$(manifest_get source_ref)
@@ -227,6 +249,18 @@ if [ -f "$TMP/bin/hyperios-panel" ]; then
     [ "$panel_actual" = "$m_panelsha" ] || refuse "bin/hyperios-panel sha256 mismatch (manifest $m_panelsha, file $panel_actual)"
   fi
 fi
+if [ -f "$TMP/bin/hyperios-hostlinks" ]; then
+  [ ! -L "$TMP/bin/hyperios-hostlinks" ] || refuse "bin/hyperios-hostlinks must not be a symlink"
+  [ -n "$m_hostsha" ] || refuse "runtime manifest has no hostlinks_sha256 for bin/hyperios-hostlinks"
+  verify_optional_hash "$TMP/bin/hyperios-hostlinks" "bin/hyperios-hostlinks" "$m_hostsha"
+fi
+[ -n "$m_audiosha" ] && verify_optional_hash "$TMP/share/guest/audio/iDroidAudio.driver/iDroidAudio" "guest audio" "$m_audiosha"
+[ -n "$m_audioplist" ] && verify_optional_hash "$TMP/share/guest/audio/iDroidAudio.driver/Info.plist" "guest audio plist" "$m_audioplist"
+[ -n "$m_dnssha" ] && verify_optional_hash "$TMP/share/guest/daemons/idroid-dns" "guest dns" "$m_dnssha"
+[ -n "$m_cellsha" ] && verify_optional_hash "$TMP/share/guest/daemons/idroid-cellular" "guest cellular" "$m_cellsha"
+[ -n "$m_camsha" ] && verify_optional_hash "$TMP/share/guest/camera/ISP.mediacapture" "guest camera" "$m_camsha"
+[ -n "$m_zoomsha" ] && verify_optional_hash "$TMP/share/guest/camera/idroid-camera-zoom.dylib" "guest camera zoom" "$m_zoomsha"
+
 
 chmod 755 "$TMP/bin/ikernel"
 if [ -f "$TMP/bin/ikernel-gpuhost" ]; then
@@ -237,6 +271,9 @@ if [ -f "$TMP/bin/fwprep" ]; then
 fi
 if [ -f "$TMP/bin/hyperios-panel" ]; then
   chmod 755 "$TMP/bin/hyperios-panel"
+fi
+if [ -f "$TMP/bin/hyperios-hostlinks" ]; then
+  chmod 755 "$TMP/bin/hyperios-hostlinks"
 fi
 
 # --- install into stage (old runtime restored on failure) -----------------
@@ -261,6 +298,11 @@ if [ -f "$STAGE/runtime/bin/hyperios-panel" ]; then
   chmod 700 "$STAGE/bin/hyperios-panel.new" || refuse "cannot chmod hyperios-panel"
   mv -f "$STAGE/bin/hyperios-panel.new" "$STAGE/bin/hyperios-panel" || refuse "cannot install hyperios-panel"
 fi
+if [ -f "$STAGE/runtime/bin/hyperios-hostlinks" ]; then
+  cp "$STAGE/runtime/bin/hyperios-hostlinks" "$STAGE/bin/hyperios-hostlinks.new" || refuse "cannot copy hyperios-hostlinks"
+  chmod 700 "$STAGE/bin/hyperios-hostlinks.new" || refuse "cannot chmod hyperios-hostlinks"
+  mv -f "$STAGE/bin/hyperios-hostlinks.new" "$STAGE/bin/hyperios-hostlinks" || refuse "cannot install hyperios-hostlinks"
+fi
 
 if [ ! -f "$STAGE/config/ikernel.conf" ]; then
   cat > "$STAGE/config/ikernel.conf" <<EOF
@@ -279,10 +321,11 @@ guest_program=/sbin/launchd
 # hosted in-app view with HyperOS still running.
 takeover=1
 battery_socket=$STAGE/logs/battery.sock
+audio_socket=$STAGE/logs/audio.sock
+wifi_socket=$STAGE/logs/wifi.sock
 # Optional hostlink bridges (uncomment when a relay is staged):
 # panel_port=27042
 # panel_socket=$STAGE/logs/panel.sock
-# audio_socket=$STAGE/logs/audio.sock
 # gpu=$STAGE/logs/gpu.sock
 EOF
   chmod 600 "$STAGE/config/ikernel.conf"
@@ -301,6 +344,16 @@ if [ -x "$STAGE/bin/hyperios-panel" ]; then
   say "panel_relay=installed"
 else
   say "panel_relay=missing (hosted mode works; takeover=1 needs the updated runtime package)"
+fi
+if [ -x "$STAGE/bin/hyperios-hostlinks" ]; then
+  say "host_bridge=installed"
+else
+  say "host_bridge=missing (audio/Wi-Fi/network/camera bridges need the updated runtime package)"
+fi
+if [ -f "$STAGE/runtime/share/guest/audio/iDroidAudio.driver/iDroidAudio" ]; then
+  say "guest_helpers=packaged"
+else
+  say "guest_helpers=missing"
 fi
 say "runtime_source_repo=${m_repo:-unknown}"
 say "runtime_source_ref=${m_ref:-unknown}"

@@ -25,8 +25,42 @@ permissions:
   contents: write
 
 jobs:
+  guest:
+    name: Build iDroid guest helpers (audio, DNS, cellular, camera)
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch iDroid fork guest sources
+        env:
+          IDROID_REF: ${{ inputs.ref }}
+        run: |
+          set -eu
+          case "$IDROID_REF" in
+            ''|*[!A-Za-z0-9._/-]*) echo "invalid iDroid ref: $IDROID_REF" >&2; exit 1 ;;
+          esac
+          rm -rf /tmp/idroid
+          git clone --depth 1 --branch "$IDROID_REF" https://github.com/angelokimhui/iDroid.git /tmp/idroid
+          git -C /tmp/idroid rev-parse HEAD
+
+      - name: Build guest binaries with the iPhoneOS SDK
+        run: |
+          set -eu
+          xcrun --sdk iphoneos --show-sdk-version
+          sh scripts/build-guest.sh /tmp/idroid dist/guest
+          find dist/guest -type f -exec ls -lh {} +
+
+      - name: Upload guest binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: guest-binaries
+          path: dist/guest/**
+          if-no-files-found: error
+
   ikernel:
     name: Build iDroid iKernel runtime package
+    needs: guest
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -110,13 +144,23 @@ jobs:
           file build/android/fwprep
           ls -lh build/android/fwprep
 
-      - name: Build Hyper iOS panel relay (arm64 Android)
+      - name: Build Hyper iOS host relay and bridges (arm64 Android)
         run: |
           set -eu
           CC=$(echo "$ANDROID_NDK"/toolchains/llvm/prebuilt/*/bin/aarch64-linux-android33-clang)
           test -x "$CC"
           "$CC" -O2 -Wall -Wextra -s -o /tmp/hyperios-panel relay/hyperios-panel.c
-          ls -lh /tmp/hyperios-panel
+          "$CC" -O2 -Wall -Wextra -s -o /tmp/hyperios-hostlinks \
+            relay/hyperios-hostlinks.c relay/hostlinks-audio.c relay/hostlinks-net.c \
+            relay/hostlinks-cellular.c relay/hostlinks-camera.c \
+            -laaudio -lcamera2ndk -lmediandk -lm
+          ls -lh /tmp/hyperios-panel /tmp/hyperios-hostlinks
+
+      - name: Download guest helper binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: guest-binaries
+          path: /tmp/guest-binaries
 
       - name: Package stage runtime
         env:
@@ -131,10 +175,20 @@ jobs:
           cp /tmp/idroid/build/android/ikernel "$PKG/bin/ikernel"
           cp /tmp/idroid/build/android/fwprep "$PKG/bin/fwprep"
           cp /tmp/hyperios-panel "$PKG/bin/hyperios-panel"
+          cp /tmp/hyperios-hostlinks "$PKG/bin/hyperios-hostlinks"
+          mkdir -p "$PKG/share/guest"
+          cp -R /tmp/guest-binaries/. "$PKG/share/guest/"
           cp /tmp/idroid/LICENSE "$PKG/LICENSE.ikernel"
           sha=$(sha256sum "$PKG/bin/ikernel" | awk '{print $1}')
           fwsha=$(sha256sum "$PKG/bin/fwprep" | awk '{print $1}')
           psha=$(sha256sum "$PKG/bin/hyperios-panel" | awk '{print $1}')
+          hsha=$(sha256sum "$PKG/bin/hyperios-hostlinks" | awk '{print $1}')
+          ausha=$(sha256sum "$PKG/share/guest/audio/iDroidAudio.driver/iDroidAudio" | awk '{print $1}')
+          aupl=$(sha256sum "$PKG/share/guest/audio/iDroidAudio.driver/Info.plist" | awk '{print $1}')
+          dnssha=$(sha256sum "$PKG/share/guest/daemons/idroid-dns" | awk '{print $1}')
+          cellsha=$(sha256sum "$PKG/share/guest/daemons/idroid-cellular" | awk '{print $1}')
+          camsha=$(sha256sum "$PKG/share/guest/camera/ISP.mediacapture" | awk '{print $1}')
+          zoomsha=$(sha256sum "$PKG/share/guest/camera/idroid-camera-zoom.dylib" | awk '{print $1}')
           cat > "$PKG/SOURCE.txt" <<EOF
           iDroid iKernel + fwprep (GPL-3.0-or-later), built for Hyper iOS from the Hyper iOS iDroid fork (upstream tiann/iDroid).
           Repository: https://github.com/angelokimhui/iDroid
@@ -143,8 +197,9 @@ jobs:
           Commit: $IDROID_COMMIT
           License: GPL-3.0-or-later; see LICENSE.ikernel and the fork/upstream source at the commit above.
           Build: Android NDK $NDK_VERSION, arm64-v8a, android-33; ikernel RelWithDebInfo stripped with llvm-strip; fwprep android arm64 cgo (LZFSE/zlib).
-          hyperios-panel (MIT) is Hyper iOS's root-side KMS/evdev panel relay built from relay/hyperios-panel.c in the Hyper-iOS repository.
-          This package contains no Apple, Xiaomi or Qualcomm firmware or binaries other than iDroid's iKernel/fwprep and Hyper iOS's relay.
+          hyperios-panel + hyperios-hostlinks (MIT) are Hyper iOS's root-side relays built from relay/*.c in the Hyper-iOS repository.
+          Guest helpers under share/guest (iDroidAudio HAL plug-in, idroid-dns, idroid-cellular, ISP.mediacapture, idroid-camera-zoom) are built from the same fork commit's guest/ sources and are GPL-3.0-or-later.
+          This package contains no Apple, Xiaomi or Qualcomm firmware or binaries other than iDroid's binaries and Hyper iOS's relays.
           EOF
           cat > "$PKG/runtime.manifest" <<EOF
           runtime_format=1
@@ -157,10 +212,17 @@ jobs:
           sha256=$sha
           fwprep_sha256=$fwsha
           panel_sha256=$psha
+          hostlinks_sha256=$hsha
+          guest_audio_sha256=$ausha
+          guest_audio_plist_sha256=$aupl
+          guest_dns_sha256=$dnssha
+          guest_cellular_sha256=$cellsha
+          guest_camera_sha256=$camsha
+          guest_camera_zoom_sha256=$zoomsha
           license=GPL-3.0-or-later
           EOF
           tar -czf "dist/hyper-ios-ikernel-${SAFE_REF}.tar.gz" -C "$PKG" \
-            runtime.manifest SOURCE.txt LICENSE.ikernel bin/ikernel bin/fwprep bin/hyperios-panel
+            runtime.manifest SOURCE.txt LICENSE.ikernel bin/ikernel bin/fwprep bin/hyperios-panel bin/hyperios-hostlinks share
           (cd dist && sha256sum "hyper-ios-ikernel-${SAFE_REF}.tar.gz" > "hyper-ios-ikernel-${SAFE_REF}.tar.gz.sha256")
           ls -lh dist
           cat "dist/hyper-ios-ikernel-${SAFE_REF}.tar.gz.sha256"

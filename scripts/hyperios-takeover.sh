@@ -437,10 +437,95 @@ cmd_start() {
   return 1
 }
 
+stop_aux_pid() {
+  _ap_var=$1
+  _ap_pid=$2
+  [ -n "$_ap_pid" ] || return 0
+  kill -TERM "$_ap_pid" 2>/dev/null || true
+  _i=0
+  while [ "$_i" -lt 20 ] && kill -0 "$_ap_pid" 2>/dev/null; do
+    sleep 0.1
+    _i=$((_i + 1))
+  done
+  kill -KILL "$_ap_pid" 2>/dev/null || true
+  wait "$_ap_pid" 2>/dev/null || true
+}
+
+# Stage the runtime's guest-side helpers into image/root before iKernel starts:
+# speaker HAL plug-in, DNS + cellular daemons, camera provider/zoom shim. Then
+# let fwprep refresh its own launchd jobs and the D27 camera profile.
+sync_guest_files() {
+  _root="$STAGE/image/root"
+  _guest="$STAGE/runtime/share/guest"
+  [ -d "$_root" ] || return 0
+  [ -d "$_guest" ] || { log "guest helpers not packaged in runtime; skipping"; return 0; }
+  if [ -f "$_guest/audio/iDroidAudio.driver/iDroidAudio" ]; then
+    _hal="$_root/Library/Audio/Plug-Ins/HAL/iDroidAudio.driver"
+    mkdir -p "$_hal" 2>/dev/null || true
+    cp -f "$_guest/audio/iDroidAudio.driver/iDroidAudio" "$_hal/iDroidAudio.new" 2>/dev/null &&
+      chmod 755 "$_hal/iDroidAudio.new" &&
+      mv -f "$_hal/iDroidAudio.new" "$_hal/iDroidAudio" &&
+      log "guest audio HAL staged"
+    if [ -f "$_guest/audio/iDroidAudio.driver/Info.plist" ]; then
+      cp -f "$_guest/audio/iDroidAudio.driver/Info.plist" "$_hal/Info.plist.new" 2>/dev/null &&
+        chmod 644 "$_hal/Info.plist.new" &&
+        mv -f "$_hal/Info.plist.new" "$_hal/Info.plist"
+    fi
+  fi
+  mkdir -p "$_root/usr/libexec" 2>/dev/null || true
+  for _gd in idroid-dns idroid-cellular; do
+    if [ -f "$_guest/daemons/$_gd" ]; then
+      cp -f "$_guest/daemons/$_gd" "$_root/usr/libexec/$_gd.new" 2>/dev/null &&
+        chmod 755 "$_root/usr/libexec/$_gd.new" &&
+        mv -f "$_root/usr/libexec/$_gd.new" "$_root/usr/libexec/$_gd" &&
+        log "guest daemon staged: $_gd"
+    fi
+  done
+  if [ -f "$_guest/camera/idroid-camera-zoom.dylib" ]; then
+    cp -f "$_guest/camera/idroid-camera-zoom.dylib" "$_root/usr/libexec/idroid-camera-zoom.dylib.new" 2>/dev/null &&
+      chmod 755 "$_root/usr/libexec/idroid-camera-zoom.dylib.new" &&
+      mv -f "$_root/usr/libexec/idroid-camera-zoom.dylib.new" "$_root/usr/libexec/idroid-camera-zoom.dylib" &&
+      log "guest camera zoom shim staged"
+  fi
+  if [ -x "$STAGE/runtime/bin/fwprep" ]; then
+    if "$STAGE/runtime/bin/fwprep" job -root "$_root" -lockscreen yes >> "$STAGE/logs/fwprep-job.log" 2>&1; then
+      log "fwprep job refreshed guest daemon jobs"
+    else
+      log "warning: fwprep job failed (see logs/fwprep-job.log)"
+    fi
+    if [ -f "$_guest/camera/ISP.mediacapture" ] && [ -x "$STAGE/bin/hyperios-hostlinks" ]; then
+      _caps="$STAGE/logs/camera-capabilities.json"
+      if "$STAGE/bin/hyperios-hostlinks" --camera-capabilities "$_caps" >> "$STAGE/logs/camera.log" 2>&1; then
+        if "$STAGE/runtime/bin/fwprep" camera "$_root" "$_guest/camera/ISP.mediacapture" "$_caps" >> "$STAGE/logs/camera.log" 2>&1; then
+          log "camera provider profile staged"
+        else
+          log "warning: fwprep camera failed (see logs/camera.log)"
+        fi
+      else
+        log "warning: camera capabilities enumeration failed (see logs/camera.log)"
+      fi
+    fi
+  fi
+  rm -f "$STAGE/logs/cellular.bin" 2>/dev/null || true
+}
+
 restore_hyperos() {
   log "restoring HyperOS..."
   boost_restore
   rm -f "$RETURN_FILE" 2>/dev/null || true
+  if [ -n "${AUDIO_PID:-}" ]; then
+    stop_aux_pid AUDIO "$AUDIO_PID"
+    AUDIO_PID=""
+  fi
+  if [ -n "${NET_PID:-}" ]; then
+    stop_aux_pid NET "$NET_PID"
+    NET_PID=""
+  fi
+  if [ -n "${CAMERA_PID:-}" ]; then
+    stop_aux_pid CAMERA "$CAMERA_PID"
+    CAMERA_PID=""
+  fi
+  rm -f "$STAGE/image/camera.sock" "$STAGE/image/volume.sock" "$STAGE/image/network-v4" "$STAGE/image/network-dns" 2>/dev/null || true
   if [ -n "${BATTERY_PID:-}" ]; then
     kill -TERM "$BATTERY_PID" 2>/dev/null || true
     sleep 0.2
@@ -496,6 +581,9 @@ cmd_run() {
   RELAY_PID=""
   IK_LAUNCH_PID=""
   BATTERY_PID=""
+  AUDIO_PID=""
+  NET_PID=""
+  CAMERA_PID=""
   GPU_PID=""
   UI_STOPPED=0
   RESTORING=0
@@ -521,6 +609,8 @@ cmd_run() {
   trap on_exit 0
   trap on_signal INT TERM HUP
   boost_apply
+  mkdir -p "$STAGE/logs" "$STAGE/image" 2>/dev/null || true
+  sync_guest_files
 
   # Battery bridge first so the first IDBT report reaches iKernel before launchd's first
   # MobileGestalt battery check (iKernel waits up to 2 s for the first reading).
@@ -532,6 +622,39 @@ cmd_run() {
     "$STAGE/bin/hyperios-panel" --battery-bridge "$_bsock" >> "$STAGE/logs/battery.log" 2>&1 &
     BATTERY_PID=$!
     log "battery bridge started (socket $_bsock pid $BATTERY_PID)"
+  fi
+
+  # Host-side audio, network/Wi-Fi and camera bridges. They connect to iKernel's
+  # hostlink sockets (or listen on camera.sock beside the guest root).
+  if [ -x "$STAGE/bin/hyperios-hostlinks" ]; then
+    _asock=$(config_get audio_socket "$STAGE/logs/audio.sock")
+    if [ -n "$_asock" ]; then
+      : > "$STAGE/logs/audiobridge.log" 2>/dev/null || true
+      "$STAGE/bin/hyperios-hostlinks" --audio-bridge "$_asock" \
+        --volume-socket "$STAGE/image/volume.sock" >> "$STAGE/logs/audiobridge.log" 2>&1 &
+      AUDIO_PID=$!
+      log "audio bridge started (socket $_asock pid $AUDIO_PID)"
+    fi
+    _wsock=$(config_get wifi_socket "$STAGE/logs/wifi.sock")
+    : > "$STAGE/logs/netbridge.log" 2>/dev/null || true
+    if [ -n "$_wsock" ]; then
+      "$STAGE/bin/hyperios-hostlinks" --net-bridge "$STAGE/image" \
+        --wifi-socket "$_wsock" >> "$STAGE/logs/netbridge.log" 2>&1 &
+    else
+      "$STAGE/bin/hyperios-hostlinks" --net-bridge "$STAGE/image" >> "$STAGE/logs/netbridge.log" 2>&1 &
+    fi
+    NET_PID=$!
+    log "network bridge started (wifi=${_wsock:-off} pid $NET_PID)"
+    if [ -f "$STAGE/runtime/share/guest/camera/ISP.mediacapture" ]; then
+      rm -f "$STAGE/image/camera.sock" 2>/dev/null || true
+      : > "$STAGE/logs/camera.log" 2>/dev/null || true
+      "$STAGE/bin/hyperios-hostlinks" --camera-bridge "$STAGE/image/camera.sock" \
+        >> "$STAGE/logs/camera.log" 2>&1 &
+      CAMERA_PID=$!
+      log "camera bridge started (socket $STAGE/image/camera.sock pid $CAMERA_PID)"
+    fi
+  else
+    log "warning: hyperios-hostlinks not installed; audio/WiFi/network/camera bridges disabled"
   fi
 
   # Basic GPU acceleration: start upstream iDroid's GPU host before iKernel (which connects at
@@ -684,6 +807,21 @@ cmd_run() {
 
   # Stop framework and display owners. composer holds DRM master on this phone, so it must stop
   # for the relay to take over card0. Wait briefly for everything to release the device.
+  # Capture the still-running Android telephony registry before the framework goes,
+  # then convert it to the IDCL record the battery link forwards to idroid-cellular.
+  if [ -x "$STAGE/bin/hyperios-hostlinks" ]; then
+    : > "$STAGE/logs/telephony.registry.txt" 2>/dev/null || true
+    if dumpsys telephony.registry > "$STAGE/logs/telephony.registry.txt" 2>/dev/null &&
+       [ -s "$STAGE/logs/telephony.registry.txt" ] &&
+       "$STAGE/bin/hyperios-hostlinks" --cellular-snapshot \
+         "$STAGE/logs/telephony.registry.txt" "$STAGE/logs/cellular.bin" \
+         >> "$STAGE/logs/cellular.log" 2>&1; then
+      log "cellular snapshot captured"
+    else
+      log "warning: cellular snapshot unavailable (continuing without SIM status)"
+    fi
+  fi
+
   log "stopping HyperOS framework (zygote) and display (SurfaceFlinger, composer)"
   UI_STOPPED=1
   setprop ctl.stop zygote 2>/dev/null || true

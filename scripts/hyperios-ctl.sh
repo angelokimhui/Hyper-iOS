@@ -288,6 +288,8 @@ home_cores=1
 root=image/root
 guest_program=/sbin/launchd
 battery_socket=$STAGE/logs/battery.sock
+audio_socket=$STAGE/logs/audio.sock
+wifi_socket=$STAGE/logs/wifi.sock
 takeover=1
 EOF
 }

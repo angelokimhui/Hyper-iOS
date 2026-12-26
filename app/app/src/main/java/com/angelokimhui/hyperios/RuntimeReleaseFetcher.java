@@ -24,6 +24,7 @@ final class RuntimeReleaseFetcher {
     static final String RELEASES_URL =
             "https://api.github.com/repos/" + REPO + "/releases?per_page=30";
     static final String TAG_PREFIX = "runtime-ikernel-";
+    static final String PREFERRED_TAG = "runtime-ikernel-main";
     static final long MAX_BYTES = 64L * 1024 * 1024;
 
     private RuntimeReleaseFetcher() {}
@@ -64,6 +65,7 @@ final class RuntimeReleaseFetcher {
             }
             JSONArray releases = new JSONArray(body);
             Release best = null;
+            String bestTime = "";
             for (int i = 0; i < releases.length(); i++) {
                 JSONObject release = releases.optJSONObject(i);
                 if (release == null || release.optBoolean("draft", false)) {
@@ -90,15 +92,26 @@ final class RuntimeReleaseFetcher {
                     if (url.isEmpty()) {
                         continue;
                     }
+                    // The publish workflow updates runtime-ikernel-main in place; the
+                    // asset's updated_at changes while the release's published_at does not.
+                    String stamp = asset.optString("updated_at", "");
+                    if (stamp.isEmpty()) {
+                        stamp = release.optString("updated_at", release.optString("published_at", ""));
+                    }
                     Release candidate = new Release(
                             tag,
-                            release.optString("published_at", ""),
+                            stamp,
                             name,
                             url,
                             asset.optString("digest", ""),
                             asset.optLong("size", -1));
-                    if (best == null || candidate.publishedAt.compareTo(best.publishedAt) > 0) {
+                    boolean preferred = PREFERRED_TAG.equals(tag);
+                    boolean bestPreferred = best != null && PREFERRED_TAG.equals(best.tag);
+                    if (best == null
+                            || (preferred && !bestPreferred)
+                            || (preferred == bestPreferred && candidate.publishedAt.compareTo(bestTime) > 0)) {
                         best = candidate;
+                        bestTime = stamp;
                     }
                 }
             }
