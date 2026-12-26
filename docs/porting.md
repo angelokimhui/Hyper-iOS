@@ -70,7 +70,7 @@ When a runtime lands, its host matcher must recognise `xiaomi-15-dada` with the 
 2. Enable DRM/KMS 120 Hz mode and verify pacing; verify panel geometry/scale (3× candidate = 400×890 pt) and corner/notch insets.
 3. Enable `/dev/kgsl-3d0` + `/dev/udmabuf` with Turnip + `metal2vulkan`; record first GPU flip and frame counters.
 4. Add bridges in order: touch/keys → haptics → Wi-Fi → Bluetooth → mobile data (data-only, one slot) → audio → camera/sensors/power. See [hardware-handoff.md](hardware-handoff.md).
-5. After hosted stability, enable the opt-in takeover (`takeover=1`): it stops HyperOS userspace services and owns KMS/evdev for the session, so it needs only temporary root (not an unlocked bootloader). Validate that Return restores HyperOS cleanly and keep the reboot fallback available.
+5. Use takeover (`takeover=1`, the default): it stops HyperOS userspace services and owns KMS/evdev + the demura HFC planes for the session, so it needs only temporary root (not an unlocked bootloader). Validate that Return restores HyperOS cleanly and keep the reboot fallback available; Hosted (`takeover=0`) remains a legacy bring-up fallback.
 
 ## 5. Open unknowns / risks
 
