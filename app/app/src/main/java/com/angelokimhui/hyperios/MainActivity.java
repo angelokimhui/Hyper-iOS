@@ -4,10 +4,13 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.DownloadManager;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
+import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
@@ -16,14 +19,17 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.InputType;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -37,9 +43,12 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.LinkedHashMap;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.Consumer;
 
 /**
  * Hyper iOS: a Material 3 Expressive-style handoff app for the Xiaomi 15 (dada),
@@ -47,34 +56,48 @@ import java.util.concurrent.Executors;
  * long single page. No Samsung OneOS boot stack, no GSI flashing, no partition writes.
  */
 public class MainActivity extends Activity {
-    // Material 3 dark color roles (tonal, no outlines on cards).
-    private static final int COL_BG = Color.parseColor("#0C1015");
-    private static final int COL_SURFACE = Color.parseColor("#131920");
-    private static final int COL_SURFACE_HIGH = Color.parseColor("#1B232D");
-    private static final int COL_SURFACE_HIGHEST = Color.parseColor("#26303D");
-    private static final int COL_OUTLINE_VARIANT = Color.parseColor("#303B49");
-    private static final int COL_ON_SURFACE = Color.parseColor("#E7ECF3");
-    private static final int COL_ON_SURFACE_VARIANT = Color.parseColor("#A9B4C4");
-    private static final int COL_ON_SURFACE_MUTED = Color.parseColor("#7C8798");
-    private static final int COL_PRIMARY = Color.parseColor("#A8C7FA");
-    private static final int COL_ON_PRIMARY = Color.parseColor("#0B2E5B");
-    private static final int COL_PRIMARY_CONTAINER = Color.parseColor("#16406F");
-    private static final int COL_ON_PRIMARY_CONTAINER = Color.parseColor("#D6E4FF");
-    private static final int COL_SECONDARY_CONTAINER = Color.parseColor("#27384D");
-    private static final int COL_ON_SECONDARY_CONTAINER = Color.parseColor("#D3E2F7");
-    private static final int COL_TERTIARY = Color.parseColor("#FFB68E");
-    private static final int COL_TERTIARY_CONTAINER = Color.parseColor("#5A2C12");
-    private static final int COL_ON_TERTIARY_CONTAINER = Color.parseColor("#FFDBC8");
-    private static final int COL_GREEN = Color.parseColor("#8BDBA0");
-    private static final int COL_AMBER = Color.parseColor("#F5C26B");
-    private static final int COL_ORANGE = Color.parseColor("#FFB68E");
-    private static final int COL_ERROR = Color.parseColor("#FFB4AB");
+    // Material 3 color roles. Values are loaded from applyPalette() for dark or light theme.
+    private int COL_BG;
+    private int COL_SURFACE;
+    private int COL_SURFACE_HIGH;
+    private int COL_SURFACE_HIGHEST;
+    private int COL_OUTLINE_VARIANT;
+    private int COL_ON_SURFACE;
+    private int COL_ON_SURFACE_VARIANT;
+    private int COL_ON_SURFACE_MUTED;
+    private int COL_PRIMARY;
+    private int COL_ON_PRIMARY;
+    private int COL_PRIMARY_CONTAINER;
+    private int COL_ON_PRIMARY_CONTAINER;
+    private int COL_SECONDARY_CONTAINER;
+    private int COL_ON_SECONDARY_CONTAINER;
+    private int COL_TERTIARY;
+    private int COL_TERTIARY_CONTAINER;
+    private int COL_ON_TERTIARY_CONTAINER;
+    private int COL_GREEN;
+    private int COL_AMBER;
+    private int COL_ORANGE;
+    private int COL_ERROR;
+    private int COL_FIELD_BG;
+    private int COL_RIPPLE;
+    private int COL_HERO_TEXT;
+    private int COL_HERO_SUB;
+    private int COL_HERO_GREEN;
+    private int COL_HERO_AMBER;
+
+    private static final int COL_TERMINAL_BG = Color.parseColor("#080C11");
+    private static final int COL_TERMINAL_TEXT = Color.parseColor("#C9D6EA");
+    private static final int COL_TERMINAL_STROKE = Color.parseColor("#303B49");
 
     private static final String FONT = "sans-serif";
     private static final String FONT_MEDIUM = "sans-serif-medium";
     private static final String FONT_HEAVY = "sans-serif-black";
     private static final String FONT_MONO = "monospace";
 
+    private static final String PREFS_APP = "hyper_ios_prefs";
+    private static final String KEY_THEME = "theme_mode";
+    private static final String KEY_TAB = "last_tab";
+    private static final int TAB_SETTINGS = 3;
     private static final int REQUEST_RUNTIME = 4102;
     private static final long MAX_RUNTIME_BYTES = 256L * 1024L * 1024L;
 
@@ -85,11 +108,13 @@ public class MainActivity extends Activity {
     private ScrollView iosScroll;
     private ScrollView deviceScroll;
     private ScrollView terminalScroll;
+    private ScrollView settingsScroll;
     private LinearLayout iosPage;
     private LinearLayout devicePage;
     private LinearLayout terminalPage;
+    private LinearLayout settingsPage;
     private LinearLayout bottomNav;
-    private final NavItem[] navItems = new NavItem[3];
+    private final NavItem[] navItems = new NavItem[4];
     private int currentTab = 0;
 
     private TextView terminal;
@@ -100,10 +125,36 @@ public class MainActivity extends Activity {
     private Button checkButton;
     private Button ipswButton;
     private Button ipswSecondary;
+    private Button runtimeButton;
     private Button stageButton;
     private Button importButton;
     private Button probeButton;
     private Button returnButton;
+
+    // Settings / integration config
+    private String themeMode = "system";
+    private boolean darkTheme = true;
+    private final LinkedHashMap<String, EditText> configFields = new LinkedHashMap<>();
+    private Segmented segDynamicIsland;
+    private Segmented segHomeCores;
+    private Segmented segTheme;
+    private TextView configStatus;
+    private Button saveConfigButton;
+    private Button reloadConfigButton;
+    private boolean configLoaded;
+    private boolean configLoading;
+
+    private static final class Segmented {
+        final String[] values;
+        final Button[] buttons;
+        String selected;
+
+        Segmented(String[] values, Button[] buttons, String selected) {
+            this.values = values;
+            this.buttons = buttons;
+            this.selected = selected;
+        }
+    }
 
     private boolean actionBusy;
     private boolean resumed;
@@ -137,6 +188,13 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        SharedPreferences prefs = getSharedPreferences(PREFS_APP, MODE_PRIVATE);
+        themeMode = prefs.getString(KEY_THEME, "system");
+        if (!"light".equals(themeMode) && !"dark".equals(themeMode) && !"system".equals(themeMode)) {
+            themeMode = "system";
+        }
+        darkTheme = resolveDarkTheme(themeMode);
+        applyPalette(darkTheme);
         configureWindow();
         DeviceFacts facts = DeviceFacts.collect(this);
         setContentView(buildRoot(facts));
@@ -145,11 +203,78 @@ public class MainActivity extends Activity {
         if (!last.isEmpty()) {
             setTerminal("$ sh hyperios-ctl.sh probe\n\n" + last);
         } else {
-            setTerminal("Hyper iOS 0.2.3\n"
+            setTerminal("Hyper iOS 0.2.4\n"
                     + "Xiaomi 15 · dada · SM8750\n"
                     + "Locked bootloader / temporary root\n\n"
                     + "Nothing is running yet.\n"
-                    + "Download the IPSW, import iKernel, or run a read-only probe.");
+                    + "Download the IPSW, get the latest iKernel, or run a read-only probe.");
+        }
+    }
+
+    private boolean resolveDarkTheme(String mode) {
+        if ("light".equals(mode)) {
+            return false;
+        }
+        if ("dark".equals(mode)) {
+            return true;
+        }
+        int night = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        return night == Configuration.UI_MODE_NIGHT_YES;
+    }
+
+    private void applyPalette(boolean dark) {
+        COL_HERO_TEXT = Color.WHITE;
+        COL_HERO_SUB = Color.parseColor("#D3E0F2");
+        COL_HERO_GREEN = Color.parseColor("#8BDBA0");
+        COL_HERO_AMBER = Color.parseColor("#F5C26B");
+        if (dark) {
+            COL_BG = Color.parseColor("#0C1015");
+            COL_SURFACE = Color.parseColor("#131920");
+            COL_SURFACE_HIGH = Color.parseColor("#1B232D");
+            COL_SURFACE_HIGHEST = Color.parseColor("#26303D");
+            COL_OUTLINE_VARIANT = Color.parseColor("#303B49");
+            COL_ON_SURFACE = Color.parseColor("#E7ECF3");
+            COL_ON_SURFACE_VARIANT = Color.parseColor("#A9B4C4");
+            COL_ON_SURFACE_MUTED = Color.parseColor("#7C8798");
+            COL_PRIMARY = Color.parseColor("#A8C7FA");
+            COL_ON_PRIMARY = Color.parseColor("#0B2E5B");
+            COL_PRIMARY_CONTAINER = Color.parseColor("#16406F");
+            COL_ON_PRIMARY_CONTAINER = Color.parseColor("#D6E4FF");
+            COL_SECONDARY_CONTAINER = Color.parseColor("#27384D");
+            COL_ON_SECONDARY_CONTAINER = Color.parseColor("#D3E2F7");
+            COL_TERTIARY = Color.parseColor("#FFB68E");
+            COL_TERTIARY_CONTAINER = Color.parseColor("#5A2C12");
+            COL_ON_TERTIARY_CONTAINER = Color.parseColor("#FFDBC8");
+            COL_GREEN = Color.parseColor("#8BDBA0");
+            COL_AMBER = Color.parseColor("#F5C26B");
+            COL_ORANGE = Color.parseColor("#FFB68E");
+            COL_ERROR = Color.parseColor("#FFB4AB");
+            COL_FIELD_BG = Color.parseColor("#1B232D");
+            COL_RIPPLE = 0x33FFFFFF;
+        } else {
+            COL_BG = Color.parseColor("#F1F4FA");
+            COL_SURFACE = Color.parseColor("#FFFFFF");
+            COL_SURFACE_HIGH = Color.parseColor("#E7EDF6");
+            COL_SURFACE_HIGHEST = Color.parseColor("#D7E1EF");
+            COL_OUTLINE_VARIANT = Color.parseColor("#C0CBDA");
+            COL_ON_SURFACE = Color.parseColor("#121820");
+            COL_ON_SURFACE_VARIANT = Color.parseColor("#45505F");
+            COL_ON_SURFACE_MUTED = Color.parseColor("#687485");
+            COL_PRIMARY = Color.parseColor("#0B57D0");
+            COL_ON_PRIMARY = Color.WHITE;
+            COL_PRIMARY_CONTAINER = Color.parseColor("#D3E3FD");
+            COL_ON_PRIMARY_CONTAINER = Color.parseColor("#041E49");
+            COL_SECONDARY_CONTAINER = Color.parseColor("#DCE7F8");
+            COL_ON_SECONDARY_CONTAINER = Color.parseColor("#1A2B42");
+            COL_TERTIARY = Color.parseColor("#9A4600");
+            COL_TERTIARY_CONTAINER = Color.parseColor("#FFDBC8");
+            COL_ON_TERTIARY_CONTAINER = Color.parseColor("#3A1500");
+            COL_GREEN = Color.parseColor("#1E7A3C");
+            COL_AMBER = Color.parseColor("#8A5A00");
+            COL_ORANGE = Color.parseColor("#A23F00");
+            COL_ERROR = Color.parseColor("#BA1A1A");
+            COL_FIELD_BG = Color.parseColor("#EAF0F8");
+            COL_RIPPLE = 0x22000000;
         }
     }
 
@@ -186,14 +311,25 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 29) {
             window.setNavigationBarContrastEnforced(false);
         }
+        window.setBackgroundDrawable(new ColorDrawable(COL_BG));
         if (Build.VERSION.SDK_INT >= 30) {
             window.setDecorFitsSystemWindows(false);
+            WindowInsetsController controller = window.getInsetsController();
+            if (controller != null) {
+                int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                controller.setSystemBarsAppearance(darkTheme ? 0 : mask, mask);
+            }
         } else {
+            int flags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
+            if (!darkTheme) {
+                flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            }
             //noinspection deprecation
-            window.getDecorView().setSystemUiVisibility(
-                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                            | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                            | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+            window.getDecorView().setSystemUiVisibility(flags);
         }
         window.setStatusBarColor(Color.TRANSPARENT);
         window.setNavigationBarColor(COL_BG);
@@ -233,7 +369,7 @@ public class MainActivity extends Activity {
     }
 
     private Drawable ripple(GradientDrawable content) {
-        return new RippleDrawable(ColorStateList.valueOf(0x33FFFFFF), content, null);
+        return new RippleDrawable(ColorStateList.valueOf(COL_RIPPLE), content, null);
     }
 
     private int withAlpha(int color, float alpha) {
@@ -288,6 +424,103 @@ public class MainActivity extends Activity {
 
     private Button tertiaryButton(String label) {
         return button(label, 13f, COL_ON_TERTIARY_CONTAINER, rounded(COL_TERTIARY_CONTAINER, 999, 0, 0));
+    }
+
+    private Button textButton(String label) {
+        return button(label, 12.5f, COL_PRIMARY, rounded(Color.TRANSPARENT, 999, 0, 0));
+    }
+
+    private EditText fieldEdit(String hint) {
+        EditText edit = new EditText(this);
+        edit.setHint(hint);
+        edit.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        edit.setTextColor(COL_ON_SURFACE);
+        edit.setHintTextColor(COL_ON_SURFACE_MUTED);
+        edit.setTypeface(Typeface.create(FONT_MONO, Typeface.NORMAL));
+        edit.setBackground(rounded(COL_FIELD_BG, 14, 0, 0));
+        edit.setPadding(dp(14), dp(11), dp(14), dp(11));
+        edit.setSingleLine(true);
+        edit.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        edit.setSelectAllOnFocus(true);
+        edit.setMinHeight(dp(48));
+        return edit;
+    }
+
+    private void addSettingField(LinearLayout card, String label, String key, String hint) {
+        LinearLayout group = new LinearLayout(this);
+        group.setOrientation(LinearLayout.VERTICAL);
+        group.setLayoutParams(margins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 8, 0, 0));
+        group.addView(textView(label, 11.5f, COL_ON_SURFACE_VARIANT, FONT));
+        EditText edit = fieldEdit(hint);
+        edit.setTag(key);
+        LinearLayout.LayoutParams fieldLp = margins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 4, 0, 0);
+        group.addView(edit, fieldLp);
+        configFields.put(key, edit);
+        card.addView(group);
+    }
+
+    private void addSettingSegment(LinearLayout card, String label, String helper) {
+        LinearLayout group = new LinearLayout(this);
+        group.setOrientation(LinearLayout.VERTICAL);
+        group.setLayoutParams(margins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 10, 0, 0));
+        group.addView(textView(label, 11.5f, COL_ON_SURFACE_VARIANT, FONT));
+        TextView helperView = textView(helper, 11f, COL_ON_SURFACE_MUTED, FONT);
+        group.addView(helperView, margins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 2, 0, 0));
+        group.setTag("segment-host");
+        card.addView(group);
+    }
+
+    private Segmented makeSegmented(String[] labels, String[] values, String initial, Consumer<String> onChange) {
+        Button[] buttons = new Button[labels.length];
+        Segmented seg = new Segmented(values, buttons, initial);
+        for (int i = 0; i < labels.length; i++) {
+            final int index = i;
+            Button b = button(labels[i], 12.5f, COL_ON_SURFACE_VARIANT, rounded(COL_SURFACE_HIGH, 999, 0, 0));
+            b.setOnClickListener(v -> selectSegmented(seg, values[index], onChange));
+            buttons[i] = b;
+        }
+        styleSegmented(seg);
+        return seg;
+    }
+
+    private void selectSegmented(Segmented seg, String value, Consumer<String> onChange) {
+        seg.selected = value;
+        styleSegmented(seg);
+        if (onChange != null) {
+            onChange.accept(value);
+        }
+    }
+
+    private void styleSegmented(Segmented seg) {
+        for (int i = 0; i < seg.buttons.length; i++) {
+            boolean selected = seg.values[i].equals(seg.selected);
+            Button b = seg.buttons[i];
+            if (selected) {
+                b.setBackground(ripple(rounded(COL_PRIMARY, 999, 0, 0)));
+                b.setTextColor(COL_ON_PRIMARY);
+            } else {
+                b.setBackground(ripple(rounded(COL_SURFACE_HIGH, 999, 0, 0)));
+                b.setTextColor(COL_ON_SURFACE_VARIANT);
+            }
+        }
+    }
+
+    private void addSegmentedRow(LinearLayout parent, Segmented seg) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setLayoutParams(margins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 8, 0, 0));
+        for (int i = 0; i < seg.buttons.length; i++) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(40), 1f);
+            if (i > 0) {
+                lp.leftMargin = dp(6);
+            }
+            View parentView = (View) seg.buttons[i].getParent();
+            if (parentView instanceof ViewGroup) {
+                ((ViewGroup) parentView).removeView(seg.buttons[i]);
+            }
+            row.addView(seg.buttons[i], lp);
+        }
+        parent.addView(row);
     }
 
     private LinearLayout card(int fill) {
@@ -383,14 +616,18 @@ public class MainActivity extends Activity {
         iosScroll = makeScroll();
         deviceScroll = makeScroll();
         terminalScroll = makeScroll();
+        settingsScroll = makeScroll();
         iosPage = makePage(iosScroll);
         devicePage = makePage(deviceScroll);
         terminalPage = makePage(terminalScroll);
+        settingsPage = makePage(settingsScroll);
         contentHost.addView(iosScroll, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         contentHost.addView(deviceScroll, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         contentHost.addView(terminalScroll, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        contentHost.addView(settingsScroll, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         column.addView(contentHost, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
@@ -417,6 +654,7 @@ public class MainActivity extends Activity {
             iosPage.setPadding(left, pageTop, left, dp(24));
             devicePage.setPadding(left, pageTop, left, dp(24));
             terminalPage.setPadding(left, pageTop, left, dp(24));
+            settingsPage.setPadding(left, pageTop, left, dp(24));
             bottomNav.setPadding(dp(12), dp(10), dp(12), bottom + dp(10));
             return insets;
         });
@@ -424,7 +662,12 @@ public class MainActivity extends Activity {
         buildIosPage(facts);
         buildDevicePage(facts);
         buildTerminalPage();
-        showTab(0, false);
+        buildSettingsPage();
+        int savedTab = getSharedPreferences(PREFS_APP, MODE_PRIVATE).getInt(KEY_TAB, 0);
+        if (savedTab < 0 || savedTab > TAB_SETTINGS) {
+            savedTab = 0;
+        }
+        showTab(savedTab, false);
         root.requestApplyInsets();
         return root;
     }
@@ -440,8 +683,8 @@ public class MainActivity extends Activity {
         nav.setBackground(background);
         nav.setPadding(dp(12), dp(10), dp(12), dp(10));
 
-        String[] labels = {"iOS", "Device", "Terminal"};
-        int[] icons = {R.drawable.ic_nav_ios, R.drawable.ic_nav_device, R.drawable.ic_nav_terminal};
+        String[] labels = {"iOS", "Device", "Terminal", "Settings"};
+        int[] icons = {R.drawable.ic_nav_ios, R.drawable.ic_nav_device, R.drawable.ic_nav_terminal, R.drawable.ic_nav_settings};
         for (int i = 0; i < labels.length; i++) {
             final int index = i;
             LinearLayout item = new LinearLayout(this);
@@ -470,7 +713,7 @@ public class MainActivity extends Activity {
     }
 
     private void showTab(int index, boolean animate) {
-        ScrollView[] scrolls = {iosScroll, deviceScroll, terminalScroll};
+        ScrollView[] scrolls = {iosScroll, deviceScroll, terminalScroll, settingsScroll};
         if (index < 0 || index >= scrolls.length) {
             return;
         }
@@ -484,6 +727,10 @@ public class MainActivity extends Activity {
             item.label.setTypeface(Typeface.create(selected ? FONT_MEDIUM : FONT, Typeface.NORMAL));
         }
         currentTab = index;
+        getSharedPreferences(PREFS_APP, MODE_PRIVATE).edit().putInt(KEY_TAB, index).apply();
+        if (index == TAB_SETTINGS && !configLoaded && !configLoading) {
+            loadIntegrationConfig();
+        }
         if (animate) {
             View target = scrolls[index];
             target.setAlpha(0f);
@@ -520,7 +767,7 @@ public class MainActivity extends Activity {
     }
 
     private void buildIosPage(DeviceFacts f) {
-        addTabHeader(iosPage, "HYPER iOS  ·  DADA", "v0.2.3", COL_PRIMARY,
+        addTabHeader(iosPage, "HYPER iOS  ·  DADA", "v0.2.4", COL_PRIMARY,
                 "Hyper iOS", "OneOS-style handoff · iDroid iKernel");
 
         // Expressive hero: compact, tonal gradient, small artwork beside the title.
@@ -540,13 +787,13 @@ public class MainActivity extends Activity {
         left.setOrientation(LinearLayout.VERTICAL);
         left.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView heroTitle = textView("iOS on\nHyperOS", 25f, COL_ON_SURFACE, FONT_HEAVY);
+        TextView heroTitle = textView("iOS on\nHyperOS", 25f, COL_HERO_TEXT, FONT_HEAVY);
         heroTitle.setLineSpacing(0, 0.95f);
         left.addView(heroTitle);
 
         TextView heroSub = textView(
                 "Stage-only iKernel beside HyperOS. Wi-Fi, data, Bluetooth and more once bridged.",
-                11.5f, Color.parseColor("#D3E0F2"), FONT);
+                11.5f, COL_HERO_SUB, FONT);
         heroSub.setLineSpacing(0, 1.12f);
         left.addView(heroSub, margins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 6, 0, 0));
         inner.addView(left);
@@ -632,14 +879,14 @@ public class MainActivity extends Activity {
         ipsw.addView(ipswRow);
         iosPage.addView(ipsw);
 
-        // Runtime import card.
+        // Runtime card: fetch the latest iKernel release from GitHub, or import a local file.
         LinearLayout runtime = card(COL_SURFACE);
         cardHeader(runtime, "Runtime", "iKernel", COL_PRIMARY);
         TextView rtName = textView("iDroid iKernel", 17f, COL_ON_SURFACE, FONT_MEDIUM);
         rtName.setLayoutParams(margins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 2, 0, 0));
         runtime.addView(rtName);
         TextView rtSub = textView(
-                "Import the runtime .tar.gz; it is validated, then staged at /data/local/tmp/hyperios.",
+                "Fetch the latest runtime-ikernel-* release from this repo, validate it, and stage it at /data/local/tmp/hyperios.",
                 12f, COL_ON_SURFACE_VARIANT, FONT);
         rtSub.setLineSpacing(0, 1.1f);
         rtSub.setLayoutParams(margins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 2, 0, 0));
@@ -648,22 +895,30 @@ public class MainActivity extends Activity {
         LinearLayout rtRow = new LinearLayout(this);
         rtRow.setOrientation(LinearLayout.HORIZONTAL);
         rtRow.setLayoutParams(margins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 12, 0, 0));
+        runtimeButton = filledButton("Get latest iKernel");
+        LinearLayout.LayoutParams runtimeLp = new LinearLayout.LayoutParams(0, dp(44), 1.25f);
+        runtimeLp.rightMargin = dp(5);
+        runtimeButton.setLayoutParams(runtimeLp);
+        runtimeButton.setOnClickListener(v -> confirmGetLatestRuntime());
+        rtRow.addView(runtimeButton);
         stageButton = tonalButton("Initialize stage");
         LinearLayout.LayoutParams stageLp = new LinearLayout.LayoutParams(0, dp(44), 1f);
-        stageLp.rightMargin = dp(5);
+        stageLp.leftMargin = dp(5);
         stageButton.setLayoutParams(stageLp);
         stageButton.setOnClickListener(v -> confirmInitializeStage());
         rtRow.addView(stageButton);
-        importButton = filledButton("Import runtime");
-        LinearLayout.LayoutParams importLp = new LinearLayout.LayoutParams(0, dp(44), 1f);
-        importLp.leftMargin = dp(5);
-        importButton.setLayoutParams(importLp);
-        importButton.setOnClickListener(v -> pickRuntimePackage());
-        rtRow.addView(importButton);
         runtime.addView(rtRow);
 
+        importButton = textButton("Import runtime file (.tar.gz)");
+        LinearLayout.LayoutParams importLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(40));
+        importLp.topMargin = dp(4);
+        importButton.setLayoutParams(importLp);
+        importButton.setOnClickListener(v -> pickRuntimePackage());
+        runtime.addView(importButton);
+
         TextView rtNote = textView("Stage-only · never flashes or writes partitions", 11f, COL_ON_SURFACE_MUTED, FONT);
-        runtime.addView(rtNote, margins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 10, 0, 0));
+        runtime.addView(rtNote, margins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 2, 0, 0));
         iosPage.addView(runtime);
         updateIpswUi();
     }
@@ -708,15 +963,15 @@ public class MainActivity extends Activity {
                 "Terminal", "Bundled scripts run as root when granted; the probe is read-only.");
 
         LinearLayout card = card(COL_SURFACE);
-        cardHeader(card, "Terminal", "iKernel", COL_PRIMARY);
+        cardHeader(card, "Shell", null, 0);
 
         terminalScroll = new ScrollView(this);
-        terminalScroll.setBackground(rounded(Color.parseColor("#080C11"), 18, COL_OUTLINE_VARIANT, 1));
+        terminalScroll.setBackground(rounded(COL_TERMINAL_BG, 18, COL_TERMINAL_STROKE, 1));
         terminalScroll.setFillViewport(true);
         terminalScroll.setVerticalScrollBarEnabled(false);
         terminalScroll.setLayoutParams(margins(ViewGroup.LayoutParams.MATCH_PARENT, dp(360), 0, 6, 0, 0));
 
-        terminal = textView("", 11f, Color.parseColor("#C9D6EA"), FONT_MONO);
+        terminal = textView("", 11f, COL_TERMINAL_TEXT, FONT_MONO);
         terminal.setLineSpacing(0, 1.1f);
         terminal.setPadding(dp(14), dp(14), dp(14), dp(14));
         terminal.setTextIsSelectable(true);
@@ -724,11 +979,11 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         card.addView(terminalScroll);
 
-        setTerminal("Hyper iOS 0.2.3\n"
+        setTerminal("Hyper iOS 0.2.4\n"
                 + "Xiaomi 15 · dada · SM8750\n"
                 + "Locked bootloader / temporary root\n\n"
                 + "Nothing is running yet.\n"
-                + "Download the IPSW, import iKernel, or run a read-only probe.");
+                + "Download the IPSW, get the latest iKernel, or run a read-only probe.");
 
         LinearLayout buttons = new LinearLayout(this);
         buttons.setOrientation(LinearLayout.HORIZONTAL);
@@ -762,6 +1017,358 @@ public class MainActivity extends Activity {
         terminalPage.addView(safety);
     }
 
+    // ------------------------------------------------------------------ Settings tab
+
+    private void buildSettingsPage() {
+        addTabHeader(settingsPage, "PREFERENCES  ·  LOCAL", "Stage only", COL_PRIMARY,
+                "Settings", "Theme and iKernel integration switches. Saved only inside the stage.");
+
+        LinearLayout theme = card(COL_SURFACE);
+        cardHeader(theme, "Theme", "M3 Expressive", COL_PRIMARY);
+        addSettingSegment(theme, "Appearance", "System follows HyperOS light/dark mode; Light is white.");
+        segTheme = makeSegmented(new String[]{"System", "Light", "Dark"},
+                new String[]{"system", "light", "dark"}, themeMode, value -> {
+                    if (value.equals(themeMode)) {
+                        return;
+                    }
+                    getSharedPreferences(PREFS_APP, MODE_PRIVATE).edit().putString(KEY_THEME, value).apply();
+                    themeMode = value;
+                    recreate();
+                });
+        addSegmentedRow(theme, segTheme);
+        settingsPage.addView(theme);
+
+        LinearLayout display = card(COL_SURFACE);
+        cardHeader(display, "Display & timing", "ikernel.conf", COL_TERTIARY);
+        addSettingField(display, "Phone display", "phone_display", "1200x2670@3");
+        addSettingField(display, "Panel", "panel", "1200x2670@520");
+        addSettingField(display, "Refresh (Hz)", "refresh", "120");
+        addSettingField(display, "Touch rotation (deg)", "touch_rotate", "0");
+        addSettingSegment(display, "Dynamic Island", "activities = only when active; always = always on");
+        segDynamicIsland = makeSegmented(new String[]{"activities", "always"},
+                new String[]{"activities", "always"}, "activities", null);
+        addSegmentedRow(display, segDynamicIsland);
+        addSettingSegment(display, "Home cores", "Pass --home-cores to iKernel");
+        segHomeCores = makeSegmented(new String[]{"On", "Off"},
+                new String[]{"1", "0"}, "1", null);
+        addSegmentedRow(display, segHomeCores);
+        settingsPage.addView(display);
+
+        LinearLayout runtime = card(COL_SURFACE);
+        cardHeader(runtime, "Runtime", "iKernel", COL_PRIMARY);
+        addSettingField(runtime, "Guest root (relative to stage)", "root", "image/root");
+        addSettingField(runtime, "Log mask", "log", "trap,missing,load,vm,path");
+        addSettingField(runtime, "Guest program", "guest_program", "/sbin/launchd");
+        settingsPage.addView(runtime);
+
+        LinearLayout host = card(COL_SURFACE);
+        cardHeader(host, "Hostlink bridges", "optional", COL_PRIMARY);
+        addSettingField(host, "Panel port", "panel_port", "27042");
+        addSettingField(host, "Panel socket", "panel_socket", "/data/local/tmp/hyperios/logs/panel.sock");
+        addSettingField(host, "Audio socket", "audio_socket", "/data/local/tmp/hyperios/logs/audio.sock");
+        addSettingField(host, "GPU socket", "gpu", "/data/local/tmp/hyperios/logs/gpu.sock");
+        addSettingField(host, "Bluetooth socket", "bluetooth_socket", "/data/local/tmp/hyperios/logs/bt.sock");
+        addSettingField(host, "Wi-Fi socket", "wifi_socket", "/data/local/tmp/hyperios/logs/wifi.sock");
+        addSettingField(host, "Battery socket", "battery_socket", "/data/local/tmp/hyperios/logs/battery.sock");
+        addSettingField(host, "Torch socket", "torch_socket", "/data/local/tmp/hyperios/logs/torch.sock");
+        settingsPage.addView(host);
+
+        LinearLayout saveCard = card(COL_SURFACE);
+        configStatus = textView("Open Settings to load /data/local/tmp/hyperios/config/ikernel.conf.",
+                12f, COL_ON_SURFACE_VARIANT, FONT);
+        configStatus.setLineSpacing(0, 1.12f);
+        saveCard.addView(configStatus);
+        LinearLayout saveRow = new LinearLayout(this);
+        saveRow.setOrientation(LinearLayout.HORIZONTAL);
+        saveRow.setLayoutParams(margins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 12, 0, 0));
+        saveConfigButton = filledButton("Save config");
+        LinearLayout.LayoutParams saveLp = new LinearLayout.LayoutParams(0, dp(44), 1f);
+        saveLp.rightMargin = dp(5);
+        saveConfigButton.setLayoutParams(saveLp);
+        saveConfigButton.setEnabled(false);
+        saveConfigButton.setAlpha(0.45f);
+        saveConfigButton.setOnClickListener(v -> saveIntegrationConfig());
+        saveRow.addView(saveConfigButton);
+        reloadConfigButton = tonalButton("Reload");
+        LinearLayout.LayoutParams reloadLp = new LinearLayout.LayoutParams(0, dp(44), 1f);
+        reloadLp.leftMargin = dp(5);
+        reloadConfigButton.setLayoutParams(reloadLp);
+        reloadConfigButton.setOnClickListener(v -> loadIntegrationConfig());
+        saveRow.addView(reloadConfigButton);
+        saveCard.addView(saveRow);
+        settingsPage.addView(saveCard);
+    }
+
+    private void loadIntegrationConfig() {
+        if (configLoading || destroyed) {
+            return;
+        }
+        configLoading = true;
+        if (configStatus != null) {
+            configStatus.setText("Loading /data/local/tmp/hyperios/config/ikernel.conf…");
+        }
+        if (saveConfigButton != null) {
+            saveConfigButton.setEnabled(false);
+            saveConfigButton.setAlpha(0.45f);
+        }
+        if (reloadConfigButton != null) {
+            reloadConfigButton.setEnabled(false);
+            reloadConfigButton.setAlpha(0.45f);
+        }
+        io.execute(() -> {
+            RootShell.Result result = ScriptStore.runScript(this, "config-get", true, 15);
+            ui.post(() -> {
+                configLoading = false;
+                if (destroyed) {
+                    return;
+                }
+                String source = "defaults";
+                Map<String, String> values = new LinkedHashMap<>();
+                for (String line : result.output.split("\n")) {
+                    String trimmed = line.trim();
+                    if (trimmed.isEmpty()) {
+                        continue;
+                    }
+                    if (trimmed.startsWith("#")) {
+                        if (trimmed.contains("source=file")) {
+                            source = "file";
+                        }
+                        continue;
+                    }
+                    int eq = trimmed.indexOf('=');
+                    if (eq > 0) {
+                        values.put(trimmed.substring(0, eq), trimmed.substring(eq + 1));
+                    }
+                }
+                for (Map.Entry<String, EditText> entry : configFields.entrySet()) {
+                    String value = values.get(entry.getKey());
+                    entry.getValue().setText(value == null ? "" : value);
+                }
+                String di = values.get("dynamic_island");
+                if (!"always".equals(di)) {
+                    di = "activities";
+                }
+                String hc = values.get("home_cores");
+                if (!"0".equals(hc)) {
+                    hc = "1";
+                }
+                if (segDynamicIsland != null) {
+                    selectSegmented(segDynamicIsland, di, null);
+                }
+                if (segHomeCores != null) {
+                    selectSegmented(segHomeCores, hc, null);
+                }
+                configLoaded = true;
+                if (saveConfigButton != null) {
+                    saveConfigButton.setEnabled(!actionBusy);
+                    saveConfigButton.setAlpha(actionBusy ? 0.45f : 1f);
+                }
+                if (reloadConfigButton != null) {
+                    reloadConfigButton.setEnabled(!actionBusy);
+                    reloadConfigButton.setAlpha(actionBusy ? 0.45f : 1f);
+                }
+                if (configStatus != null) {
+                    if (result.exitCode != 0 && !result.output.isEmpty()) {
+                        configStatus.setText("Could not read stage config; kept defaults.\n" + result.output);
+                    } else if ("file".equals(source)) {
+                        configStatus.setText("Loaded from /data/local/tmp/hyperios/config/ikernel.conf. Changes are saved only inside the stage.");
+                    } else {
+                        configStatus.setText("Using defaults"
+                                + (result.usedRoot ? " (config/ikernel.conf not created yet)."
+                                : " (root unavailable to read the stage).")
+                                + " Saving creates config/ikernel.conf inside the stage.");
+                    }
+                }
+            });
+        });
+    }
+
+    private void saveIntegrationConfig() {
+        if (actionBusy) {
+            return;
+        }
+        if (!configLoaded) {
+            toast("Config is still loading");
+            return;
+        }
+        LinkedHashMap<String, String> values = new LinkedHashMap<>();
+        for (Map.Entry<String, EditText> entry : configFields.entrySet()) {
+            String key = entry.getKey();
+            String value = entry.getValue().getText().toString().trim();
+            boolean required = "phone_display".equals(key) || "panel".equals(key)
+                    || "refresh".equals(key) || "touch_rotate".equals(key)
+                    || "root".equals(key) || "guest_program".equals(key);
+            if (required && value.isEmpty()) {
+                showDialog("Missing value", key + " cannot be empty.");
+                return;
+            }
+            if (hasWhitespace(value)) {
+                showDialog("Invalid value", key + " must not contain whitespace.");
+                return;
+            }
+            if (!value.isEmpty()) {
+                values.put(key, value);
+            }
+        }
+        if (segDynamicIsland != null) {
+            values.put("dynamic_island", segDynamicIsland.selected);
+        }
+        if (segHomeCores != null) {
+            values.put("home_cores", segHomeCores.selected);
+        }
+        if (!validPattern(values.get("phone_display"), "\\d+x\\d+@\\d+")) {
+            showDialog("Invalid phone_display", "Use WIDTHxHEIGHT@SCALE, for example 1200x2670@3.");
+            return;
+        }
+        if (!validPattern(values.get("panel"), "\\d+x\\d+(@\\d+)?")) {
+            showDialog("Invalid panel", "Use WIDTHxHEIGHT or WIDTHxHEIGHT@PPI, for example 1200x2670@520.");
+            return;
+        }
+        if (!validPattern(values.get("refresh"), "\\d+")) {
+            showDialog("Invalid refresh", "Refresh must be a number in Hz, for example 120.");
+            return;
+        }
+        if (!validPattern(values.get("touch_rotate"), "-?\\d+")) {
+            showDialog("Invalid touch_rotate", "Touch rotation must be a whole number of degrees.");
+            return;
+        }
+        if (values.containsKey("panel_port") && !validPattern(values.get("panel_port"), "\\d+")) {
+            showDialog("Invalid panel_port", "Panel port must be numeric, for example 27042.");
+            return;
+        }
+
+        StringBuilder args = new StringBuilder();
+        for (Map.Entry<String, String> entry : values.entrySet()) {
+            args.append(' ').append(ScriptStore.shellQuote(entry.getKey() + "=" + entry.getValue()));
+        }
+        final String finalArgs = args.toString();
+        setActionBusy(true, "config");
+        if (configStatus != null) {
+            configStatus.setText("Saving config/ikernel.conf inside the stage…");
+        }
+        io.execute(() -> {
+            RootShell.Result result = ScriptStore.runScript(this, "config-set" + finalArgs, true, 20);
+            ui.post(() -> {
+                setActionBusy(false, "config");
+                if (destroyed) {
+                    return;
+                }
+                if (result.exitCode == 0) {
+                    if (configStatus != null) {
+                        configStatus.setText("Saved to /data/local/tmp/hyperios/config/ikernel.conf. "
+                                + "Only the stage was written.");
+                    }
+                    setTerminal("$ sh hyperios-ctl.sh config-set …\n\n" + result.output);
+                    toast("Config saved");
+                } else {
+                    if (configStatus != null) {
+                        configStatus.setText("Config was not saved:\n" + result.output);
+                    }
+                    showDialog("Config save failed", result.output);
+                }
+            });
+        });
+    }
+
+    private static boolean hasWhitespace(String value) {
+        for (int i = 0; i < value.length(); i++) {
+            if (Character.isWhitespace(value.charAt(i))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean validPattern(String value, String regex) {
+        return value != null && value.matches(regex);
+    }
+
+    // ------------------------------------------------------------------ latest iKernel runtime
+
+    private void confirmGetLatestRuntime() {
+        if (actionBusy) {
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Get latest iKernel?")
+                .setMessage("Hyper iOS will ask GitHub for the newest runtime-ikernel-* prerelease of "
+                        + RuntimeReleaseFetcher.REPO + ", download its .tar.gz into temporary app-private storage, "
+                        + "validate runtime.manifest + sha256, and stage it at /data/local/tmp/hyperios.\n\n"
+                        + "Only the stage and a temporary app-private file are written. No system, boot or block device is touched.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Download & stage", (dialog, which) -> runGetLatestRuntime())
+                .show();
+    }
+
+    private void runGetLatestRuntime() {
+        setActionBusy(true, "runtime");
+        setTerminal("Fetching the latest iKernel runtime release from GitHub…");
+        io.execute(() -> {
+            File dest = ScriptStore.importFile(this);
+            String error = null;
+            RuntimeReleaseFetcher.Release release = null;
+            try {
+                release = RuntimeReleaseFetcher.latest();
+                if (release == null) {
+                    throw new IOException("No runtime-ikernel-* release with a hyper-ios-ikernel-*.tar.gz asset was found.");
+                }
+                final RuntimeReleaseFetcher.Release chosen = release;
+                RuntimeReleaseFetcher.download(chosen, dest, (done, total) -> ui.post(() -> {
+                    if (destroyed) {
+                        return;
+                    }
+                    setTerminal("Downloading " + chosen.assetName + " (" + chosen.tag + ")…\n"
+                            + IpswManager.humanBytes(done) + " / " + IpswManager.humanBytes(total));
+                }));
+            } catch (Exception e) {
+                error = e.getMessage() == null ? e.toString() : e.getMessage();
+            }
+            if (error != null) {
+                //noinspection ResultOfMethodCallIgnored
+                dest.delete();
+                final String message = error;
+                ui.post(() -> {
+                    setActionBusy(false, "runtime");
+                    if (destroyed) {
+                        return;
+                    }
+                    setTerminal("Get latest iKernel failed:\n\n" + message);
+                    showDialog("iKernel download failed", message);
+                });
+                return;
+            }
+
+            final String releaseInfo = release.tag + " · " + release.assetName + " ("
+                    + IpswManager.humanBytes(release.assetSize) + ")";
+            RootShell.Result install = ScriptStore.runScript(
+                    this, "install-runtime " + ScriptStore.shellQuote(dest.getAbsolutePath()), true, 120);
+            //noinspection ResultOfMethodCallIgnored
+            dest.delete();
+            RootShell.Result check = ScriptStore.runScript(this, "check", true, 25);
+            boolean ready = !check.timedOut && check.exitCode == 0
+                    && check.output.contains("verdict=ready");
+            ui.post(() -> {
+                setActionBusy(false, "runtime");
+                if (destroyed) {
+                    return;
+                }
+                String combined = "$ get latest runtime-ikernel-* from " + RuntimeReleaseFetcher.REPO + "\n"
+                        + "fetched: " + releaseInfo + "\n\n"
+                        + "$ sh hyperios-ctl.sh install-runtime <package>\n"
+                        + "(exit " + install.exitCode + ", " + (install.usedRoot ? "root" : "no root") + ")\n\n"
+                        + install.output
+                        + "\n\n$ sh hyperios-ctl.sh check\n"
+                        + "(exit " + check.exitCode + ", " + (check.usedRoot ? "root" : "no root") + ")\n\n"
+                        + check.output;
+                setTerminal(combined);
+                setStageBadge(ready);
+                showDialog(install.exitCode == 0 ? "iKernel staged" : "iKernel staging failed",
+                        "Fetched " + releaseInfo + "\n\n" + install.output
+                                + "\n\n--- readiness ---\n" + check.output);
+            });
+        });
+    }
+
     // ------------------------------------------------------------------ shared state / output
 
     private void setTerminal(String text) {
@@ -780,10 +1387,10 @@ public class MainActivity extends Activity {
         if (stageBadge == null) {
             return;
         }
-        int color = ready ? COL_GREEN : COL_AMBER;
+        int color = ready ? COL_HERO_GREEN : COL_HERO_AMBER;
         stageBadge.setText(ready ? "STAGE READY" : "STAGE PENDING");
         stageBadge.setTextColor(color);
-        stageBadge.setBackground(rounded(withAlpha(color, 0.16f), 999, 0, 0));
+        stageBadge.setBackground(rounded(withAlpha(color, 0.18f), 999, 0, 0));
     }
 
     private void setActionBusy(boolean nowBusy, String action) {
@@ -802,6 +1409,11 @@ public class MainActivity extends Activity {
             probeButton.setAlpha(nowBusy ? 0.45f : 1f);
             probeButton.setText(nowBusy && "probe".equals(action) ? "Probing…" : "Run probe");
         }
+        if (runtimeButton != null) {
+            runtimeButton.setEnabled(!nowBusy);
+            runtimeButton.setAlpha(nowBusy ? 0.45f : 1f);
+            runtimeButton.setText(nowBusy && "runtime".equals(action) ? "Fetching…" : "Get latest iKernel");
+        }
         if (stageButton != null) {
             stageButton.setEnabled(!nowBusy);
             stageButton.setAlpha(nowBusy ? 0.45f : 1f);
@@ -810,11 +1422,22 @@ public class MainActivity extends Activity {
         if (importButton != null) {
             importButton.setEnabled(!nowBusy);
             importButton.setAlpha(nowBusy ? 0.45f : 1f);
-            importButton.setText(nowBusy && "import".equals(action) ? "Importing…" : "Import runtime");
+            importButton.setText(nowBusy && "import".equals(action) ? "Importing…" : "Import runtime file (.tar.gz)");
         }
         if (returnButton != null) {
             returnButton.setEnabled(!nowBusy);
             returnButton.setAlpha(nowBusy ? 0.45f : 1f);
+        }
+        if (saveConfigButton != null) {
+            boolean enabled = !nowBusy && configLoaded && !configLoading;
+            saveConfigButton.setEnabled(enabled);
+            saveConfigButton.setAlpha(enabled ? 1f : 0.45f);
+            saveConfigButton.setText(nowBusy && "config".equals(action) ? "Saving…" : "Save config");
+        }
+        if (reloadConfigButton != null) {
+            boolean enabled = !nowBusy && !configLoading;
+            reloadConfigButton.setEnabled(enabled);
+            reloadConfigButton.setAlpha(enabled ? 1f : 0.45f);
         }
         updateIpswUi();
     }

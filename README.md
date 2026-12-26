@@ -42,7 +42,7 @@ Read [docs/architecture.md](docs/architecture.md), [docs/hardware-handoff.md](do
 | iKernel launcher | [`scripts/hyperios-launch`](scripts/hyperios-launch) reads `config/ikernel.conf`, writes `logs/session.pid`, runs `runtime/bin/ikernel --root image/root … /sbin/launchd` and logs to `logs/ikernel.log` |
 | Runtime package workflow | [`.github/workflows/ikernel.yml`](.github/workflows/ikernel.yml) (manual-only) builds iDroid's iKernel with NDK 29 and publishes a `runtime-ikernel-<ref>` prerelease |
 | IPSW download workflow | App **Download IPSW** uses Android DownloadManager to save pinned `iPhone14,7` iOS 27.2.1 (`24B156`) IPSW (11.4 GB) into the shared **Download** folder, verifies size + SHA-256, and reuses it on resets; pin in [`profiles/ipsw-iphone14-7-27.2.1.toml`](profiles/ipsw-iphone14-7-27.2.1.toml) |
-| Safety tests and policy lint | [`tests/test-safety.sh`](tests/test-safety.sh) (73 offline checks) + [`scripts/check-policy.sh`](scripts/check-policy.sh) |
+| Safety tests and policy lint | [`tests/test-safety.sh`](tests/test-safety.sh) (88 offline checks) + [`scripts/check-policy.sh`](scripts/check-policy.sh) |
 | Hyper iOS Android app | Java, zero external dependencies; built by GitHub Actions; signed with a public update-stable keystore |
 | CI + release workflows | [`.github/workflows/ci.yml`](.github/workflows/ci.yml), [`.github/workflows/release.yml`](.github/workflows/release.yml) |
 
@@ -158,22 +158,24 @@ adb install -r app/app/build/outputs/apk/debug/app-debug.apk
 pm install -r app/app/build/outputs/apk/debug/app-debug.apk
 ```
 
-The app uses a **Material 3 Expressive-style** interface split into three compact bottom-navigation tabs (**iOS**, **Device**, **Terminal**) instead of one long scrolling page:
+The app uses a **Material 3 Expressive-style** interface split into four compact bottom-navigation tabs (**iOS**, **Device**, **Terminal**, **Settings**) instead of one long scrolling page. Theme options are **System** (follows HyperOS light/dark), **Light** (white), and **Dark**, switchable in Settings.
 
-- **iOS tab** — compact gradient hero, filled **Switch to iOS** + tonal **Check** pills, the **iOS firmware** card (Download IPSW / Cancel / Open Downloads / progress + SHA verification), and the **Runtime** card (**Initialize stage**, **Import runtime**).
+- **iOS tab** — compact gradient hero, filled **Switch to iOS** + tonal **Check** pills, the **iOS firmware** card (Download IPSW / Cancel / Open Downloads / progress + SHA verification), and the **Runtime** card (**Get latest iKernel**, **Initialize stage**, and small **Import runtime file (.tar.gz)**).
 - **Device tab** — measured Xiaomi 15 facts plus a condensed hardware-bridge checklist.
 - **Terminal tab** — read-only shell output with **Run probe** and **Return to HyperOS** buttons and a short locked-bootloader safety note.
+- **Settings tab** — theme switcher (System / Light / Dark) and the iKernel integration switches (`config/ikernel.conf`): phone_display, panel, refresh, touch_rotate, dynamic_island, home_cores, root, log, guest_program, panel_port, panel_socket, audio_socket, gpu, bluetooth_socket, wifi_socket, battery_socket, torch_socket. **Save config** runs the stage-only `config-set`; **Reload** runs `config-get`.
 
 Actions:
 
 - **Download IPSW** — confirms, checks free space, and enqueues the pinned `iPhone14,7` iOS 27.2.1 (`24B156`) restore IPSW (11,435,790,353 bytes) through Android's system `DownloadManager` into the shared **Download** folder as `iPhone14,7_27.2.1_24B156_Restore.ipsw`. Progress stays on screen; download continues in the background with a system notification. When present in Downloads, the app checks the exact size and SHA-256 (`ebff2c5b…f854`) and reuses the verified file on later launches/resets without re-downloading. Cancel removes the partial download.
+- **Get latest iKernel** — asks GitHub for the newest `runtime-ikernel-*` prerelease of `angelokimhui/Hyper-iOS`, downloads its `hyper-ios-ikernel-*.tar.gz` asset into temporary app-private storage (64 MiB cap, size + `sha256:` digest check when provided), runs `hyperios-ctl.sh install-runtime <path>` (manifest + archive + iKernel sha256 validation) and re-checks readiness. This is the preferred runtime path.
 - **Initialize stage** — confirms, then runs `hyperios-ctl.sh stage` + `check`; creates only the six stage directories under `/data/local/tmp/hyperios`.
-- **Import runtime** — opens Android's document picker, copies the selected iKernel `.tar.gz` into app-private storage, and runs `hyperios-ctl.sh install-runtime <path>` after confirmation, then re-checks readiness. The package is validated (manifest, sha256, safe entries) and only the stage is written.
+- **Import runtime file** — fallback: opens Android's document picker, copies the selected iKernel `.tar.gz` into app-private storage, and runs `hyperios-ctl.sh install-runtime <path>` after confirmation, then re-checks readiness. The package is validated (manifest, sha256, safe entries) and only the stage is written.
 - **Return to HyperOS** — confirms, then runs `hyperios-ctl.sh return` (`SIGTERM` to a verified recorded iKernel PID, or a safe "idle" message).
 - **Run probe** — copies canonical scripts from APK assets to app-private storage, runs `probe` through `su` if available (falling back to unrooted `sh`), saves the text under `files/reports/probe-latest.txt`, and shows it in the terminal.
 - **Check / Switch to iOS** — runs `hyperios-ctl.sh check` via root and shows the gate output. The switch stays a gate in the app (no background session service yet); when ready, it tells you the Termux launch command.
 
-Permissions: the app declares **only `INTERNET`**, used for the user-initiated Apple IPSW download. It requests no storage, reboot, install-packages or secure-settings permissions. The IPSW is written by the system `DownloadManager` to shared Downloads; runtime packages are read via the system SAF picker; probe reports stay in app-private storage.
+Permissions: the app declares **only `INTERNET`**, used for the user-initiated Apple IPSW download and the user-initiated fetch of the latest iKernel runtime release from this repo. It requests no storage, reboot, install-packages or secure-settings permissions. The IPSW is written by the system `DownloadManager` to shared Downloads; runtime packages come from the GitHub release or the system SAF picker; probe reports stay in app-private storage. Settings writes run `hyperios-ctl.sh config-set`, which only writes allowlisted keys to `/data/local/tmp/hyperios/config/ikernel.conf` inside the stage.
 
 ### Build and import the iDroid iKernel runtime
 

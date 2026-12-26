@@ -201,6 +201,83 @@ cmd_install_runtime() {
   exec sh "$SCRIPT_DIR/install-runtime.sh" "$1"
 }
 
+config_defaults() {
+  cat <<EOF
+# Hyper iOS iKernel config defaults (hyperios-ctl $VERSION).
+phone_display=1200x2670@3
+panel=1200x2670@520
+refresh=120
+dynamic_island=activities
+touch_rotate=0
+home_cores=1
+root=image/root
+guest_program=/sbin/launchd
+EOF
+}
+
+config_key_allowed() {
+  case "$1" in
+    phone_display|panel|refresh|dynamic_island|touch_rotate|home_cores|root|log|panel_port|panel_socket|audio_socket|gpu|bluetooth_socket|wifi_socket|battery_socket|torch_socket|guest_program) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+cmd_config_get() {
+  validate_stage
+  if [ -f "$STAGE/config/ikernel.conf" ]; then
+    say "# hyper-ios config source=file"
+    cat "$STAGE/config/ikernel.conf"
+  else
+    say "# hyper-ios config source=defaults"
+    config_defaults
+  fi
+}
+
+cmd_config_set() {
+  validate_stage
+  [ "$#" -gt 0 ] || refuse "config-set needs at least one KEY=VALUE"
+  [ -L "$STAGE/config" ] && refuse "config directory must not be a symlink: $STAGE/config"
+  mkdir -p "$STAGE/config" || refuse "cannot create config directory: $STAGE/config"
+  _cfg_tmp="$STAGE/config/.ikernel.conf.$$"
+  : > "$_cfg_tmp" || refuse "cannot write temporary config: $_cfg_tmp"
+  for _pair in "$@"; do
+    case "$_pair" in
+      *=*) ;;
+      *) rm -f "$_cfg_tmp"; refuse "expected KEY=VALUE: $_pair" ;;
+    esac
+    _key=${_pair%%=*}
+    _val=${_pair#*=}
+    if ! config_key_allowed "$_key"; then
+      rm -f "$_cfg_tmp"
+      refuse "unknown config key: $_key"
+    fi
+    case "$_val" in
+      *[[:space:]]*)
+        rm -f "$_cfg_tmp"
+        refuse "value for $_key must not contain whitespace"
+        ;;
+    esac
+    case "$_key:$_val" in
+      dynamic_island:activities|dynamic_island:always) ;;
+      dynamic_island:*)
+        rm -f "$_cfg_tmp"
+        refuse "dynamic_island must be activities or always"
+        ;;
+    esac
+    case "$_key:$_val" in
+      home_cores:0|home_cores:1) ;;
+      home_cores:*)
+        rm -f "$_cfg_tmp"
+        refuse "home_cores must be 0 or 1"
+        ;;
+    esac
+    printf '%s=%s\n' "$_key" "$_val" >> "$_cfg_tmp"
+  done
+  chmod 600 "$_cfg_tmp" 2>/dev/null || true
+  mv -f "$_cfg_tmp" "$STAGE/config/ikernel.conf" || { rm -f "$_cfg_tmp"; refuse "cannot install config"; }
+  say "config=updated path=$STAGE/config/ikernel.conf keys=$#"
+}
+
 cmd_switch() {
   validate_stage
   if ! cmd_check; then
@@ -260,6 +337,8 @@ usage: $0 <command>
   probe                  Run the read-only device probe (prints to stdout)
   stage                  Create only $STAGE/{bin,runtime,config,image,logs,reports}
   install-runtime PKG    Validate + install an iDroid iKernel package (.tar.gz or dir) into the stage
+  config-get             Print config/ikernel.conf (stage only; defaults if missing)
+  config-set KEY=VALUE   Validate + write config/ikernel.conf inside the stage (allowlisted keys)
   switch                 Run preflight, then exec the staged iKernel launcher
   return                 SIGTERM the session pid recorded in $STAGE/logs/session.pid
   assert-safe-path PATH  Exit 0 only when PATH is inside the stage and safe
@@ -286,6 +365,8 @@ _main() {
     probe) cmd_probe ;;
     stage) cmd_stage ;;
     install-runtime) cmd_install_runtime "$@" ;;
+    config-get) cmd_config_get ;;
+    config-set) cmd_config_set "$@" ;;
     switch) cmd_switch ;;
     return) cmd_return ;;
     assert-safe-path) cmd_assert_path "$@" ;;

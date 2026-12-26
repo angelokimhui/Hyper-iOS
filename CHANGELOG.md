@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.4 — 2026-12-26
+
+### Added
+
+- **Get latest iKernel:** Runtime card now fetches the newest `runtime-ikernel-*` prerelease from `angelokimhui/Hyper-iOS` via GitHub API (latest `hyper-ios-ikernel-*.tar.gz` asset), downloads it to temporary app-private storage with size/optional sha256 digest checks, stages it through the existing `install-runtime` validation, and re-runs `check`. Local `.tar.gz` import remains as a small secondary action.
+- **Theme switcher:** System (follows HyperOS), Light (white), and Dark themes with full Material 3 light/dark palettes; selection is saved in app prefs and survives restarts.
+- **Settings tab:** fourth bottom-nav destination with theme switcher and iKernel integration switches (`config/ikernel.conf`): phone_display, panel, refresh, touch_rotate, dynamic_island, home_cores, root, log, guest_program, panel_port, panel_socket, audio_socket, gpu, bluetooth_socket, wifi_socket, battery_socket, torch_socket. Save/Reload via new stage-only `hyperios-ctl.sh config-get` / `config-set` commands (allowlisted keys, no whitespace in values, enum checks, writes only `$STAGE/config/ikernel.conf`).
+- Tests extended to 88 checks (config defaults, config-set persistence, unknown key/whitespace/enum refusals, no corruption on refusal).
+- App version 0.2.4 (versionCode 6).
+
 ## 0.2.3 — 2026-12-26
 
 ### Added

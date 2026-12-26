@@ -243,7 +243,32 @@ out=$(HYPERIOS_STAGE="$TMP/stage-runtime-traversal" HYPERIOS_ALLOW_CUSTOM_STAGE=
 check_eq "traversal archive refused" "2" "$rc"
 check_contains "traversal archive explains escape" "escapes or is absolute" "$out"
 
-# 15. Policy lint passes on the tree.
+# 15. Integration config: defaults, allowlisted stage-only write, and refusals.
+CFG_STAGE="$TMP/stage-config"
+out=$(HYPERIOS_STAGE="$CFG_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$CTL" config-get 2>&1); rc=$?
+check_eq "config-get defaults succeeds" "0" "$rc"
+check_contains "config-get marks defaults" "source=defaults" "$out"
+check_contains "config-get has display default" "phone_display=1200x2670@3" "$out"
+out=$(HYPERIOS_STAGE="$CFG_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$CTL" config-set phone_display=1200x2670@2 dynamic_island=always home_cores=0 gpu="$CFG_STAGE/logs/gpu.sock" 2>&1); rc=$?
+check_eq "config-set succeeds" "0" "$rc"
+check_contains "config-set reports update" "config=updated" "$out"
+out=$(HYPERIOS_STAGE="$CFG_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$CTL" config-get 2>&1); rc=$?
+check_contains "config-get marks file" "source=file" "$out"
+check_contains "config-set persisted display" "phone_display=1200x2670@2" "$out"
+check_contains "config-set persisted dynamic_island" "dynamic_island=always" "$out"
+check_contains "config-set persisted home_cores" "home_cores=0" "$out"
+check_eq "config-set writes only stage config" "yes" "$(if [ -f "$CFG_STAGE/config/ikernel.conf" ]; then echo yes; else echo no; fi)"
+out=$(HYPERIOS_STAGE="$CFG_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$CTL" config-set bad_key=1 2>&1); rc=$?
+check_eq "config-set refuses unknown key" "2" "$rc"
+out=$(HYPERIOS_STAGE="$CFG_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$CTL" config-set 'phone_display=1200 2670' 2>&1); rc=$?
+check_eq "config-set refuses whitespace value" "2" "$rc"
+out=$(HYPERIOS_STAGE="$CFG_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$CTL" config-set dynamic_island=maybe 2>&1); rc=$?
+check_eq "config-set refuses bad enum" "2" "$rc"
+out=$(HYPERIOS_STAGE="$CFG_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$CTL" config-set 2>&1); rc=$?
+check_eq "config-set needs key=value" "2" "$rc"
+check_eq "config-set refused writes did not corrupt file" "yes" "$(if grep -q '^phone_display=1200x2670@2$' "$CFG_STAGE/config/ikernel.conf"; then echo yes; else echo no; fi)"
+
+# 16. Policy lint passes on the tree.
 out=$(sh "$ROOT/scripts/check-policy.sh" 2>&1); rc=$?
 check_eq "policy lint passes" "0" "$rc"
 
