@@ -229,10 +229,18 @@ boost_guard() {
   done
   [ "$_bg_t" -gt 0 ] || return 0
   _bg_floor=$BOOST_GPU_FLOOR
-  if [ "$_bg_t" -ge 94000 ]; then
-    _bg_floor=734000000
-  elif [ "$_bg_t" -le 87000 ]; then
-    _bg_floor=1100000000
+  if [ "$BOOST_GPU_FLOOR" = 1100000000 ]; then
+    [ "$_bg_t" -ge 97000 ] && _bg_floor=900000000
+  elif [ "$BOOST_GPU_FLOOR" = 900000000 ]; then
+    if [ "$_bg_t" -ge 100000 ]; then
+      _bg_floor=734000000
+    elif [ "$_bg_t" -le 90000 ]; then
+      _bg_floor=1100000000
+    fi
+  else
+    if [ "$_bg_t" -le 92000 ]; then
+      _bg_floor=900000000
+    fi
   fi
   [ "$_bg_floor" != "$BOOST_GPU_FLOOR" ] || return 0
   if printf '%s\n' "$_bg_floor" > "$GPU_DEVFREQ/min_freq" 2>/dev/null; then
