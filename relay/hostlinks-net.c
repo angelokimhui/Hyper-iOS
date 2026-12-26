@@ -623,6 +623,7 @@ int hostlinks_net_bridge(const char *image_dir, const char *wifi_socket) {
 
   uint8_t *last_v4 = NULL, *last_dns = NULL;
   size_t last_v4_len = 0, last_dns_len = 0;
+  char last_dns_iface[IFNAMSIZ] = "";
   int wifi_fd = -1;
   uint8_t cmdbuf[64];
   size_t cmdlen = 0;
@@ -652,8 +653,25 @@ int hostlinks_net_bridge(const char *image_dir, const char *wifi_socket) {
       write_if_changed(image_dir, "network-v4", v4, v4_len, &last_v4, &last_v4_len);
       char dns[512] = "";
       if (route.present) read_dns_for_iface(route.iface, dns, sizeof dns);
-      write_if_changed(image_dir, "network-dns", (const uint8_t *)dns, strlen(dns),
-                       &last_dns, &last_dns_len);
+      if (!route.present) {
+        write_if_changed(image_dir, "network-dns", (const uint8_t *)"", 0,
+                         &last_dns, &last_dns_len);
+        last_dns_iface[0] = 0;
+      } else if (dns[0]) {
+        write_if_changed(image_dir, "network-dns", (const uint8_t *)dns, strlen(dns),
+                         &last_dns, &last_dns_len);
+        snprintf(last_dns_iface, sizeof last_dns_iface, "%s", route.iface);
+      } else if (!last_dns_len || strcmp(last_dns_iface, route.iface) != 0) {
+        /* No resolvers yet (or the interface changed): publish empty so the guest
+         * does not reuse another network's DNS. */
+        write_if_changed(image_dir, "network-dns", (const uint8_t *)"", 0,
+                         &last_dns, &last_dns_len);
+        snprintf(last_dns_iface, sizeof last_dns_iface, "%s", route.iface);
+      }
+      /* If dumpsys temporarily fails after we already published this interface's
+       * resolvers, retain the last non-empty network-dns snapshot (the host route is
+       * unchanged and the dumpsys resolver service may be unavailable with HyperOS's
+       * framework stopped). */
       last_route = now;
     }
 

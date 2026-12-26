@@ -570,6 +570,7 @@ make_stale_markers() {
   printf '999998\n' > "$MARK_STAGE/logs/session.pid"
   : > "$MARK_STAGE/logs/battery.sock"
   : > "$MARK_STAGE/logs/gpu.sock"
+  : > "$MARK_STAGE/logs/wpa.paused"
 }
 marker_state() {
   if [ -e "$MARK_STAGE/logs/$1" ]; then printf present; else printf absent; fi
@@ -583,7 +584,7 @@ HYPERIOS_GETPROP="$TMP/getprop-hyperos" HYPERIOS_PIDOF="$TMP/pidof" \
   HYPERIOS_STAGE="$MARK_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$CTL" check >"$TMP/check-clean.out" 2>&1
 out=$(cat "$TMP/check-clean.out")
 check_contains "check reports clearing stale markers" "check session=info (none; cleared stale session markers — HyperOS verified running)" "$out"
-for f in takeover.session takeover.pid return.request display_ok session.pid battery.sock gpu.sock; do
+for f in takeover.session takeover.pid return.request display_ok session.pid battery.sock gpu.sock wpa.paused; do
   check_eq "check cleared stale $f" "absent" "$(marker_state "$f")"
 done
 

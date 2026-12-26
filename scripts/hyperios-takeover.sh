@@ -204,10 +204,60 @@ boost_restore() {
   log "boost: restored original CPU frequency floors"
 }
 
+# Keep the live Wi-Fi association across framework shutdown. HyperOS's wpa_supplicant is an
+# AIDL service that terminates when its client (system_server) dies, deauthing wlan0; pause it
+# before stopping zygote so the kernel association, route and DNS stay up for the guest, then
+# release it before HyperOS restarts its framework.
+pause_wpa_supplicant() {
+  _wf="$STAGE/logs/wpa.paused"
+  rm -f "$_wf" 2>/dev/null || true
+  _paused=""
+  for _wp in $(pidof wpa_supplicant 2>/dev/null); do
+    case "$_wp" in ''|*[!0-9]*) continue ;; esac
+    if [ -r "/proc/$_wp/cmdline" ] &&
+       tr '\0' ' ' < "/proc/$_wp/cmdline" 2>/dev/null | grep -q 'wpa_supplicant'; then
+      if kill -STOP "$_wp" 2>/dev/null; then
+        printf '%s\n' "$_wp" >> "$_wf" 2>/dev/null || true
+        _paused="${_paused:+$_paused }$_wp"
+      fi
+    fi
+  done
+  if [ -n "$_paused" ]; then
+    chmod 600 "$_wf" 2>/dev/null || true
+    log "wifi: paused wpa_supplicant ($_paused) to preserve wlan0 association"
+  else
+    log "wifi: no wpa_supplicant to pause"
+  fi
+}
+
+release_wpa_supplicant() {
+  _wf="$STAGE/logs/wpa.paused"
+  [ -f "$_wf" ] || return 0
+  _released=0
+  while IFS= read -r _wp; do
+    case "$_wp" in ''|*[!0-9]*) continue ;; esac
+    if [ -r "/proc/$_wp/cmdline" ] &&
+       tr '\0' ' ' < "/proc/$_wp/cmdline" 2>/dev/null | grep -q 'wpa_supplicant'; then
+      kill -CONT "$_wp" 2>/dev/null || true
+      sleep 0.1
+      kill -TERM "$_wp" 2>/dev/null || true
+      sleep 0.2
+      kill -KILL "$_wp" 2>/dev/null || true
+      _released=1
+    fi
+  done < "$_wf"
+  rm -f "$_wf" 2>/dev/null || true
+  if [ "$_released" = 1 ]; then
+    log "wifi: released paused wpa_supplicant"
+  fi
+  return 0
+}
+
 # Start composer -> SurfaceFlinger -> zygote and wait for ActivityManager. Used by both the
 # live supervisor and dead-supervisor recovery.
 start_hyperos_ui() {
   boost_restore
+  release_wpa_supplicant
   log "starting HyperOS display/framework services"
   setprop ctl.start vendor.qti.hardware.display.composer 2>/dev/null || true
   _i=0
@@ -330,7 +380,7 @@ hyperos_ui_running() {
 cleanup_stale_session() {
   STALE_CLEARED=0
   _present=0
-  for _f in "$SESSION_FILE" "$PID_FILE" "$RETURN_FILE" "$OK_FILE" "$STAGE/logs/session.pid"; do
+  for _f in "$SESSION_FILE" "$PID_FILE" "$RETURN_FILE" "$OK_FILE" "$STAGE/logs/session.pid" "$STAGE/logs/wpa.paused"; do
     [ -e "$_f" ] && _present=1
   done
   [ "$_present" = 1 ] || return 0
@@ -342,7 +392,7 @@ cleanup_stale_session() {
     fi
   done
   if ! session_pid_live; then
-    for _f in "$STAGE/logs/session.pid" "$STAGE/logs/battery.sock" "$STAGE/logs/gpu.sock"; do
+    for _f in "$STAGE/logs/session.pid" "$STAGE/logs/battery.sock" "$STAGE/logs/gpu.sock" "$STAGE/logs/wpa.paused"; do
       if [ -e "$_f" ]; then
         rm -f "$_f" 2>/dev/null && STALE_CLEARED=1
       fi
@@ -824,6 +874,7 @@ cmd_run() {
 
   log "stopping HyperOS framework (zygote) and display (SurfaceFlinger, composer)"
   UI_STOPPED=1
+  pause_wpa_supplicant
   setprop ctl.stop zygote 2>/dev/null || true
   _i=0
   while [ "$_i" -lt 50 ] && [ "$(getprop init.svc.zygote 2>/dev/null)" = running ]; do

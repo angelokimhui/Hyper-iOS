@@ -55,7 +55,7 @@ Hyper iOS keeps the **base idea of OneiOS** — run an iOS guest beside the runn
 | Path | Purpose | Present today? |
 | --- | --- | --- |
 | `bin/hyperios-launch` | Canonical launcher installed by `install-runtime.sh`; starts iKernel and records the session | **No** until a runtime is imported |
-| `runtime/` | iDroid iKernel package: `bin/ikernel`, `runtime.manifest`, optional `bin/ikernel-gpuhost` + GPU shim/helper binaries, `lib/` (Reims/Turnip libraries), `share/` (guest helpers and `share/gpu/reims-graphics.bundle`), `LICENSE.ikernel`, `SOURCE.txt` | **No**; built on demand by `.github/workflows/ikernel.yml` |
+| `runtime/` | iDroid iKernel package: `bin/ikernel`, `runtime.manifest`, `bin/ikernel-gpuhost` + GPU shim/helper binaries, `lib/` (Reims/Turnip libraries), `share/` (guest helpers and `share/gpu/reims-graphics.bundle`), `LICENSE.ikernel`, `SOURCE.txt` | **No**; `ikernel`/`fwprep`/relays built on demand by `.github/workflows/ikernel.yml` with the prebuilt `runtime-gpu-main` GPU payload asset |
 | `config/ikernel.conf` | Strict `KEY=VALUE` runtime config, generated once by `install-runtime.sh` | **No** until a runtime is imported |
 | `image/manifest.json` + `image/root/` | User-prepared iOS root from an IPSW (iDroid-style `root/` with System/Data volumes); Apple files stay out of git | **No** |
 | `logs/session.pid` + `logs/ikernel.log` | Written by the launcher while a session runs; `session.pid` is read by `return` | **No** |

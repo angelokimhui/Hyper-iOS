@@ -65,7 +65,7 @@ cleanup_stale_session() {
   CLEANED_STALE=0
   _ldir="$STAGE/logs"
   _present=0
-  for _f in takeover.session takeover.pid return.request display_ok session.pid battery.sock gpu.sock; do
+  for _f in takeover.session takeover.pid return.request display_ok session.pid battery.sock gpu.sock wpa.paused; do
     [ -e "$_ldir/$_f" ] && _present=1
   done
   [ "$_present" = 1 ] || return 0
@@ -77,7 +77,7 @@ cleanup_stale_session() {
     fi
   done
   if ! session_pid_live; then
-    for _f in session.pid battery.sock gpu.sock; do
+    for _f in session.pid battery.sock gpu.sock wpa.paused; do
       if [ -e "$_ldir/$_f" ]; then
         rm -f "$_ldir/$_f" 2>/dev/null && CLEANED_STALE=1
       fi

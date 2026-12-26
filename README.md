@@ -43,7 +43,7 @@ Read [docs/architecture.md](docs/architecture.md), [docs/hardware-handoff.md](do
 | Runtime package workflow | [`.github/workflows/ikernel.yml`](.github/workflows/ikernel.yml) (manual-only) builds iDroid's iKernel with NDK 29 and publishes a `runtime-ikernel-<ref>` prerelease |
 | IPSW download workflow | App **Download IPSW** uses Android DownloadManager to save pinned `iPhone14,7` iOS 27.2.1 (`24B156`) IPSW (11.4 GB) into the shared **Download** folder, verifies size + SHA-256, and reuses it on resets; pin in [`profiles/ipsw-iphone14-7-27.2.1.toml`](profiles/ipsw-iphone14-7-27.2.1.toml) |
 | iOS installation init | [`scripts/init-image.sh`](scripts/init-image.sh) verifies the cached IPSW (size + SHA-256), runs iDroid `fwprep install -local-ipsw` into `image/root`, writes `image/manifest.json`; **Initialize iOS** / **Reset** in the app; stage-only. **Completed on the test Xiaomi 15** (`image/root` ~21 GB; preflight `verdict=ready`), not booted yet |
-| Safety tests and policy lint | [`tests/test-safety.sh`](tests/test-safety.sh) (202 offline checks) + [`scripts/check-policy.sh`](scripts/check-policy.sh) |
+| Safety tests and policy lint | [`tests/test-safety.sh`](tests/test-safety.sh) (203 offline checks) + [`scripts/check-policy.sh`](scripts/check-policy.sh) |
 | Hyper iOS Android app | Java, zero external dependencies; built by GitHub Actions; signed with a public update-stable keystore |
 | CI + release workflows | [`.github/workflows/ci.yml`](.github/workflows/ci.yml), [`.github/workflows/release.yml`](.github/workflows/release.yml) |
 
