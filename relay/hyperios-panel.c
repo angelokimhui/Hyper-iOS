@@ -1521,27 +1521,44 @@ static int build_candidates(Kms* k, Candidate* out, int max) {
   }
   int n = 0;
 #define ADD(L, R, SPLIT, ZR) do { if (n < max) { out[n].left = (L); out[n].right = (R); out[n].split = (SPLIT); out[n].zpos_right = (ZR); n++; } } while (0)
-  for (int i = 0; i < no; i++) {
-    for (int j = i + 1; j < no; j++) {
-      ADD(overlays[i], overlays[j], 1, 0);
-      ADD(overlays[j], overlays[i], 1, 0);
-    }
-  }
-  for (int i = 0; i < npr; i++) {
-    for (int j = 0; j < no; j++) {
-      ADD(primaries[i], overlays[j], 1, 0);
-      ADD(overlays[j], primaries[i], 1, 0);
-    }
-  }
-  for (int i = 0; i < npr; i++) {
-    for (int j = i + 1; j < npr; j++) {
-      ADD(primaries[i], primaries[j], 1, 0);
-      ADD(primaries[j], primaries[i], 1, 0);
-    }
+#define ADD_PRIMARY_PAIRS() do { \
+    for (int i = 0; i < npr; i++) \
+      for (int j = i + 1; j < npr; j++) { \
+        ADD(primaries[i], primaries[j], 1, 0); \
+        ADD(primaries[j], primaries[i], 1, 0); \
+      } \
+  } while (0)
+#define ADD_PRIMARY_OVERLAY() do { \
+    for (int i = 0; i < npr; i++) \
+      for (int j = 0; j < no; j++) { \
+        ADD(primaries[i], overlays[j], 1, 0); \
+        ADD(overlays[j], primaries[i], 1, 0); \
+      } \
+  } while (0)
+#define ADD_OVERLAY_PAIRS() do { \
+    for (int i = 0; i < no; i++) \
+      for (int j = i + 1; j < no; j++) { \
+        ADD(overlays[i], overlays[j], 1, 0); \
+        ADD(overlays[j], overlays[i], 1, 0); \
+      } \
+  } while (0)
+  if (k->fast_panel) {
+    // The SDE planes that scale a linear ABGR8888 dumb buffer are the primary/VIG pair,
+    // so try those first instead of walking every overlay pair with a costly reset/mode commit.
+    ADD_PRIMARY_PAIRS();
+    ADD_PRIMARY_OVERLAY();
+    ADD_OVERLAY_PAIRS();
+  } else {
+    ADD_OVERLAY_PAIRS();
+    ADD_PRIMARY_OVERLAY();
+    ADD_PRIMARY_PAIRS();
   }
   for (int i = 0; i < no; i++) ADD(overlays[i], NULL, 0, 0);
   for (int i = 0; i < npr; i++) ADD(primaries[i], NULL, 0, 0);
 #undef ADD
+#undef ADD_PRIMARY_PAIRS
+#undef ADD_PRIMARY_OVERLAY
+#undef ADD_OVERLAY_PAIRS
   return n;
 }
 
