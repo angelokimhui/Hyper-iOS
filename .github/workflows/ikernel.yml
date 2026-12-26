@@ -56,6 +56,11 @@ jobs:
           cmake --version | head -n 1
           ninja --version
 
+      - name: Set up Go (for fwprep)
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.0'
+
       - name: Fetch pinned iDroid source
         env:
           IDROID_REF: ${{ inputs.ref }}
@@ -85,6 +90,18 @@ jobs:
           file build/android/ikernel
           ls -lh /tmp/ikernel-unstripped build/android/ikernel
 
+      - name: Build fwprep (arm64 Android, on-device image preparation)
+        run: |
+          set -eu
+          if ! command -v patch >/dev/null 2>&1; then
+            sudo apt-get update -q
+            sudo apt-get install -y -q patch
+          fi
+          cd /tmp/idroid
+          scripts/build-fwprep.sh android
+          file build/android/fwprep
+          ls -lh build/android/fwprep
+
       - name: Package stage runtime
         env:
           IDROID_REF: ${{ inputs.ref }}
@@ -96,16 +113,18 @@ jobs:
           rm -rf "$PKG" dist
           mkdir -p "$PKG/bin" dist
           cp /tmp/idroid/build/android/ikernel "$PKG/bin/ikernel"
+          cp /tmp/idroid/build/android/fwprep "$PKG/bin/fwprep"
           cp /tmp/idroid/LICENSE "$PKG/LICENSE.ikernel"
           sha=$(sha256sum "$PKG/bin/ikernel" | awk '{print $1}')
+          fwsha=$(sha256sum "$PKG/bin/fwprep" | awk '{print $1}')
           cat > "$PKG/SOURCE.txt" <<EOF
-          iDroid iKernel (GPL-3.0-or-later), built for Hyper iOS from upstream source.
+          iDroid iKernel + fwprep (GPL-3.0-or-later), built for Hyper iOS from upstream source.
           Repository: https://github.com/tiann/iDroid
           Ref: $IDROID_REF
           Commit: $IDROID_COMMIT
           License: GPL-3.0-or-later; see LICENSE.ikernel and the upstream source at the commit above.
-          Build: Android NDK $NDK_VERSION, arm64-v8a, android-33, RelWithDebInfo, stripped with llvm-strip.
-          This package contains no Apple, Xiaomi or Qualcomm firmware or binaries other than iDroid's iKernel.
+          Build: Android NDK $NDK_VERSION, arm64-v8a, android-33; ikernel RelWithDebInfo stripped with llvm-strip; fwprep android arm64 cgo (LZFSE/zlib).
+          This package contains no Apple, Xiaomi or Qualcomm firmware or binaries other than iDroid's iKernel and fwprep.
           EOF
           cat > "$PKG/runtime.manifest" <<EOF
           runtime_format=1
@@ -116,10 +135,11 @@ jobs:
           source_commit=$IDROID_COMMIT
           arch=arm64
           sha256=$sha
+          fwprep_sha256=$fwsha
           license=GPL-3.0-or-later
           EOF
           tar -czf "dist/hyper-ios-ikernel-${SAFE_REF}.tar.gz" -C "$PKG" \
-            runtime.manifest SOURCE.txt LICENSE.ikernel bin/ikernel
+            runtime.manifest SOURCE.txt LICENSE.ikernel bin/ikernel bin/fwprep
           (cd dist && sha256sum "hyper-ios-ikernel-${SAFE_REF}.tar.gz" > "hyper-ios-ikernel-${SAFE_REF}.tar.gz.sha256")
           ls -lh dist
           cat "dist/hyper-ios-ikernel-${SAFE_REF}.tar.gz.sha256"
@@ -146,6 +166,6 @@ jobs:
               --target "$GITHUB_SHA" \
               --title "iDroid iKernel runtime $IDROID_REF (Hyper iOS stage package)" \
               --prerelease \
-              --notes "Manual Hyper iOS runtime build of iDroid's iKernel ($IDROID_REF, commit $IDROID_COMMIT, GPL-3.0-or-later). Source: https://github.com/tiann/iDroid/tree/$IDROID_COMMIT . Import the .tar.gz in Hyper iOS (Initialize stage → Import runtime) or with \`scripts/install-runtime.sh\`. Contains no Apple firmware; prepare the iOS root separately." \
+              --notes "Manual Hyper iOS runtime build of iDroid's iKernel + fwprep ($IDROID_REF, commit $IDROID_COMMIT, GPL-3.0-or-later). Source: https://github.com/tiann/iDroid/tree/$IDROID_COMMIT . In Hyper iOS use iOS tab → Get latest iKernel (or \`scripts/install-runtime.sh\`). fwprep prepares image/root on-device from the IPSW cached in Downloads. Contains no Apple firmware." \
               --repo "$GITHUB_REPOSITORY"
           fi
