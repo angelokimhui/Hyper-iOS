@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.7 — 2026-12-26
+
+### Changed
+
+- **Terminal tab renamed to Logs:** bottom navigation and page title now say **Logs** ("Output log"). It is the single place for check, probe, stage, runtime import, image init/reset and return output.
+- **No more result popups:** **Check** and **Switch to iOS** (when not ready), **Run probe**, **Initialize stage**, **Import runtime**, **Get latest iKernel**, **Initialize iOS / Reset** and **Return to HyperOS** now write their output to Logs and auto-switch there with a short toast. Dialogs remain only for confirmations, validation errors, and the "Ready to switch" note.
+- **On-device milestone:** the cached IPSW was verified on the test Xiaomi 15, iDroid iKernel + fwprep v0.12.0 were staged, and `fwprep install -local-ipsw` built `image/root` (~21 GB) + `image/manifest.json`. `hyperios-ctl.sh check` reports `verdict=ready`; no boot/switch was attempted yet.
+- App version 0.2.7 (versionCode 9).
+
 ## 0.2.6 — 2026-12-26
 
 ### Added

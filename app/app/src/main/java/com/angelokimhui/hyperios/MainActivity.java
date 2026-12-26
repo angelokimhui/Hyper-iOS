@@ -97,6 +97,9 @@ public class MainActivity extends Activity {
     private static final String PREFS_APP = "hyper_ios_prefs";
     private static final String KEY_THEME = "theme_mode";
     private static final String KEY_TAB = "last_tab";
+    private static final int TAB_IOS = 0;
+    private static final int TAB_DEVICE = 1;
+    private static final int TAB_LOGS = 2;
     private static final int TAB_SETTINGS = 3;
     private static final int REQUEST_RUNTIME = 4102;
     private static final long MAX_RUNTIME_BYTES = 256L * 1024L * 1024L;
@@ -205,7 +208,7 @@ public class MainActivity extends Activity {
         if (!last.isEmpty()) {
             setTerminal("$ sh hyperios-ctl.sh probe\n\n" + last);
         } else {
-            setTerminal("Hyper iOS 0.2.6\n"
+            setTerminal("Hyper iOS 0.2.7\n"
                     + "Xiaomi 15 · dada · SM8750\n"
                     + "Locked bootloader / temporary root\n\n"
                     + "Nothing is running yet.\n"
@@ -689,7 +692,7 @@ public class MainActivity extends Activity {
         nav.setBackground(background);
         nav.setPadding(dp(12), dp(10), dp(12), dp(10));
 
-        String[] labels = {"iOS", "Device", "Terminal", "Settings"};
+        String[] labels = {"iOS", "Device", "Logs", "Settings"};
         int[] icons = {R.drawable.ic_nav_ios, R.drawable.ic_nav_device, R.drawable.ic_nav_terminal, R.drawable.ic_nav_settings};
         for (int i = 0; i < labels.length; i++) {
             final int index = i;
@@ -773,7 +776,7 @@ public class MainActivity extends Activity {
     }
 
     private void buildIosPage(DeviceFacts f) {
-        addTabHeader(iosPage, "HYPER iOS  ·  DADA", "v0.2.6", COL_PRIMARY,
+        addTabHeader(iosPage, "HYPER iOS  ·  DADA", "v0.2.7", COL_PRIMARY,
                 "Hyper iOS", "OneOS-style handoff · iDroid iKernel");
 
         // Expressive hero: compact, tonal gradient, small artwork beside the title.
@@ -992,11 +995,11 @@ public class MainActivity extends Activity {
     // ------------------------------------------------------------------ Terminal tab
 
     private void buildTerminalPage() {
-        addTabHeader(terminalPage, "READ-ONLY SHELL", "Output", COL_PRIMARY,
-                "Terminal", "Bundled scripts run as root when granted; the probe is read-only.");
+        addTabHeader(terminalPage, "OUTPUT  ·  READ-ONLY", "Logs", COL_PRIMARY,
+                "Logs", "Check, probe, runtime and initialization output appears here.");
 
         LinearLayout card = card(COL_SURFACE);
-        cardHeader(card, "Shell", null, 0);
+        cardHeader(card, "Output", null, 0);
 
         terminalScroll = new ScrollView(this);
         terminalScroll.setBackground(rounded(COL_TERMINAL_BG, 18, COL_TERMINAL_STROKE, 1));
@@ -1012,7 +1015,7 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         card.addView(terminalScroll);
 
-        setTerminal("Hyper iOS 0.2.6\n"
+        setTerminal("Hyper iOS 0.2.7\n"
                 + "Xiaomi 15 · dada · SM8750\n"
                 + "Locked bootloader / temporary root\n\n"
                 + "Nothing is running yet.\n"
@@ -1366,7 +1369,8 @@ public class MainActivity extends Activity {
                         return;
                     }
                     setTerminal("Get latest iKernel failed:\n\n" + message);
-                    showDialog("iKernel download failed", message);
+                    showTab(TAB_LOGS, true);
+                    toast("iKernel download failed — see Logs");
                 });
                 return;
             }
@@ -1395,9 +1399,9 @@ public class MainActivity extends Activity {
                         + check.output;
                 setTerminal(combined);
                 setStageBadge(ready);
-                showDialog(install.exitCode == 0 ? "iKernel staged" : "iKernel staging failed",
-                        "Fetched " + releaseInfo + "\n\n" + install.output
-                                + "\n\n--- readiness ---\n" + check.output);
+                showTab(TAB_LOGS, true);
+                toast(install.exitCode == 0 ? "iKernel staged — see Logs"
+                        : "iKernel staging failed — see Logs");
             });
         });
     }
@@ -1894,7 +1898,7 @@ public class MainActivity extends Activity {
         final String action = reset ? "reset-image" : "init-image";
         final String args = reset ? "init-image --reset" : "init-image";
         setActionBusy(true, action);
-        showTab(2, true);
+        showTab(TAB_LOGS, true);
         final StringBuilder liveLog = new StringBuilder();
         liveLog.append("$ sh hyperios-ctl.sh ").append(args).append("\n\n");
         liveLog.append("Verifying cached IPSW (size + SHA-256), then running iDroid fwprep.\n");
@@ -1926,14 +1930,13 @@ public class MainActivity extends Activity {
                         + check.output;
                 setTerminal(combined);
                 setStageBadge(ready);
-                String tail = result.output;
-                if (tail.length() > 3000) {
-                    tail = "…\n" + tail.substring(tail.length() - 3000);
-                }
+                showTab(TAB_LOGS, true);
                 boolean ok = !result.timedOut && result.exitCode == 0;
-                showDialog(ok ? (reset ? "iOS installation reset" : "iOS installation ready")
-                                : "iOS initialization failed",
-                        tail + "\n\n--- readiness ---\n" + check.output);
+                if (ok) {
+                    toast(reset ? "iOS installation reset — see Logs" : "iOS installation ready — see Logs");
+                } else {
+                    toast("iOS initialization failed — see Logs");
+                }
             });
         });
     }
@@ -1953,7 +1956,8 @@ public class MainActivity extends Activity {
                 String header = "$ sh hyperios-ctl.sh probe\n"
                         + "(exit " + result.exitCode + ", " + (result.usedRoot ? "root" : "no root") + ")\n\n";
                 setTerminal(header + result.output + "\n\nSaved: reports/probe-latest.txt");
-                toast(result.exitCode == 0 ? "Probe finished" : "Probe failed — see terminal");
+                showTab(TAB_LOGS, true);
+                toast(result.exitCode == 0 ? "Probe finished — see Logs" : "Probe failed — see Logs");
             });
         });
     }
@@ -1962,14 +1966,14 @@ public class MainActivity extends Activity {
         if (actionBusy) {
             return;
         }
-        runCheck(true, false);
+        runCheck(false);
     }
 
     private void onSwitchTapped() {
         if (actionBusy) {
             return;
         }
-        runCheck(true, true);
+        runCheck(true);
     }
 
     private void confirmInitializeStage() {
@@ -2004,8 +2008,9 @@ public class MainActivity extends Activity {
                         + checkResult.output;
                 setTerminal(combined);
                 setStageBadge(ready);
-                showDialog(stageResult.exitCode == 0 ? "Stage initialized" : "Stage initialization failed",
-                        stageResult.output + "\n\n--- readiness ---\n" + checkResult.output);
+                showTab(TAB_LOGS, true);
+                toast(stageResult.exitCode == 0 ? "Stage initialized — see Logs"
+                        : "Stage initialization failed — see Logs");
             });
         });
     }
@@ -2091,7 +2096,8 @@ public class MainActivity extends Activity {
                 ui.post(() -> {
                     setActionBusy(false, "import");
                     setTerminal("Import failed:\n\n" + message);
-                    showDialog("Import failed", message);
+                    showTab(TAB_LOGS, true);
+                    toast("Runtime import failed — see Logs");
                 });
                 return;
             }
@@ -2113,8 +2119,9 @@ public class MainActivity extends Activity {
                         + check.output;
                 setTerminal(combined);
                 setStageBadge(ready);
-                showDialog(install.exitCode == 0 ? "Runtime imported" : "Runtime import failed",
-                        install.output + "\n\n--- readiness ---\n" + check.output);
+                showTab(TAB_LOGS, true);
+                toast(install.exitCode == 0 ? "Runtime staged — see Logs"
+                        : "Runtime import failed — see Logs");
             });
         });
     }
@@ -2142,12 +2149,13 @@ public class MainActivity extends Activity {
                 String header = "$ sh hyperios-ctl.sh return\n"
                         + "(exit " + result.exitCode + ", " + (result.usedRoot ? "root" : "no root") + ")\n\n";
                 setTerminal(header + result.output);
-                showDialog("Return to HyperOS", result.output);
+                showTab(TAB_LOGS, true);
+                toast(result.exitCode == 0 ? "Returned to HyperOS" : "No active session — see Logs");
             });
         });
     }
 
-    private void runCheck(boolean showResultDialog, boolean switchIntent) {
+    private void runCheck(boolean switchIntent) {
         setActionBusy(true, "check");
         setTerminal("$ sh hyperios-ctl.sh check\n\nChecking device profile, root, stage, runtime and image…");
         io.execute(() -> {
@@ -2159,30 +2167,19 @@ public class MainActivity extends Activity {
                         + "(exit " + result.exitCode + ", " + (result.usedRoot ? "root" : "no root") + ")\n\n";
                 setTerminal(header + result.output);
                 setStageBadge(ready);
-                if (!showResultDialog) {
-                    return;
-                }
-                String title;
-                String body;
-                if (switchIntent) {
-                    if (ready) {
-                        title = "Ready to switch";
-                        body = result.output
-                                + "\n\nRuntime and image passed preflight. The app does not launch iKernel from "
-                                + "the background yet; from Termux run:\n\n"
-                                + "su -c 'HYPERIOS_ENABLE_SWITCH=1 sh scripts/hyperios-ctl.sh switch'\n\n"
-                                + "Nothing was changed and no system partition is written.";
-                    } else {
-                        title = "Not ready to switch";
-                        body = result.output
-                                + "\n\nNothing was changed. Initialize the stage, import the iDroid iKernel runtime "
-                                + "and prepare image/root + image/manifest.json first (see docs/architecture.md).";
-                    }
+                showTab(TAB_LOGS, true);
+                if (switchIntent && ready) {
+                    // Only a real switch needs a confirmation dialog; plain checks just log.
+                    showDialog("Ready to switch",
+                            "Runtime and image passed preflight. The app does not launch iKernel from "
+                                    + "the background yet; from Termux run:\n\n"
+                                    + "su -c 'HYPERIOS_ENABLE_SWITCH=1 sh scripts/hyperios-ctl.sh switch'\n\n"
+                                    + "Nothing was changed and no system partition is written.");
+                } else if (switchIntent) {
+                    toast("Not ready to switch — see Logs");
                 } else {
-                    title = ready ? "Stage is ready" : "Readiness check";
-                    body = result.output;
+                    toast(ready ? "Ready to switch — see Logs" : "Not ready — see Logs");
                 }
-                showDialog(title, body);
             });
         });
     }

@@ -20,7 +20,7 @@ Optional entries accepted by the installer: `bin/ikernel-gpuhost`, `lib/**`, `sh
 
 ## Initialize the iOS installation root
 
-`hyperios-ctl.sh init-image [--reset]` (script `scripts/init-image.sh`) verifies the IPSW cached in the shared Download folder (exact size 11,435,790,353 bytes + SHA-256), runs `runtime/bin/fwprep install -firmware <tmp> -root image/.root.new -ikernel runtime/bin/ikernel -device iPhone14,7 -local-ipsw < IPSW`, checks `.system-volume`, swaps the staged root into `image/root`, and writes `image/manifest.json` with IPSW + runtime provenance. The app's **Initialize iOS** / **Reset** buttons run the same command and stream fwprep progress into the Terminal tab.
+`hyperios-ctl.sh init-image [--reset]` (script `scripts/init-image.sh`) verifies the IPSW cached in the shared Download folder (exact size 11,435,790,353 bytes + SHA-256), runs `runtime/bin/fwprep install -firmware <tmp> -root image/.root.new -ikernel runtime/bin/ikernel -device iPhone14,7 -local-ipsw < IPSW`, checks `.system-volume`, swaps the staged root into `image/root`, and writes `image/manifest.json` with IPSW + runtime provenance. The app's **Initialize iOS** / **Reset** buttons run the same command and stream fwprep progress into the Logs tab.
 
 `install-runtime.sh` refuses absolute paths, `..`, symlinks/special files and unexpected entries **before** extraction. It verifies `runtime.manifest` (`runtime_format=1`, `name=ikernel`, `arch=arm64`, 64-hex `sha256`) against the actual `bin/ikernel` hash, then moves the runtime into the stage and installs `bin/hyperios-launch` plus a default `config/ikernel.conf`. Everything is written inside `/data/local/tmp/hyperios` only.
 

@@ -7,8 +7,8 @@ A clean **OneOS-style iOS handoff for the Xiaomi 15 (`dada`)** powered by **iDro
 [![license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![target](https://img.shields.io/badge/target-Xiaomi%2015%20%C2%B7%20dada%20%C2%B7%20SM8750-FF7A3D)
 
-> **Status: bring-up scaffold — iOS is not booting yet.**
-> This repository currently does four real things: it **probes the Xiaomi 15 read-only**, ships a **measured device profile**, builds the **Hyper iOS companion app**, and gates the switch behind a **stage-only safety contract**. The iKernel runtime and iOS image are **not bundled**; staging the reviewed iDroid iKernel package and wiring the launcher is the next milestone. No performance, GPU, radio or boot claim is made for the Xiaomi 15 yet. See [What works today](#what-works-today).
+> **Status: installation staged and preflight-ready — iOS is not booted yet.**
+> On the test Xiaomi 15, the pinned IPSW was downloaded to **Download**, SHA-256 verified, the iDroid **iKernel + fwprep** runtime prerelease was staged, and `fwprep` built `image/root` (~21 GB). `hyperios-ctl.sh check` now reports **`verdict=ready`** (device, root, stage, runtime, image all pass). Display/audio hostlink relays and the foreground session service are the remaining layers before a visible boot; no performance, GPU, radio or boot claim is made yet. See [What works today](#what-works-today).
 
 ---
 
@@ -42,7 +42,7 @@ Read [docs/architecture.md](docs/architecture.md), [docs/hardware-handoff.md](do
 | iKernel launcher | [`scripts/hyperios-launch`](scripts/hyperios-launch) reads `config/ikernel.conf`, writes `logs/session.pid`, runs `runtime/bin/ikernel --root image/root … /sbin/launchd` and logs to `logs/ikernel.log` |
 | Runtime package workflow | [`.github/workflows/ikernel.yml`](.github/workflows/ikernel.yml) (manual-only) builds iDroid's iKernel with NDK 29 and publishes a `runtime-ikernel-<ref>` prerelease |
 | IPSW download workflow | App **Download IPSW** uses Android DownloadManager to save pinned `iPhone14,7` iOS 27.2.1 (`24B156`) IPSW (11.4 GB) into the shared **Download** folder, verifies size + SHA-256, and reuses it on resets; pin in [`profiles/ipsw-iphone14-7-27.2.1.toml`](profiles/ipsw-iphone14-7-27.2.1.toml) |
-| iOS installation init | [`scripts/init-image.sh`](scripts/init-image.sh) verifies the cached IPSW (size + SHA-256), runs iDroid `fwprep install -local-ipsw` into `image/root`, writes `image/manifest.json`; **Initialize iOS** / **Reset** in the app; stage-only |
+| iOS installation init | [`scripts/init-image.sh`](scripts/init-image.sh) verifies the cached IPSW (size + SHA-256), runs iDroid `fwprep install -local-ipsw` into `image/root`, writes `image/manifest.json`; **Initialize iOS** / **Reset** in the app; stage-only. **Completed on the test Xiaomi 15** (`image/root` ~21 GB; preflight `verdict=ready`), not booted yet |
 | Safety tests and policy lint | [`tests/test-safety.sh`](tests/test-safety.sh) (110 offline checks) + [`scripts/check-policy.sh`](scripts/check-policy.sh) |
 | Hyper iOS Android app | Java, zero external dependencies; built by GitHub Actions; signed with a public update-stable keystore |
 | CI + release workflows | [`.github/workflows/ci.yml`](.github/workflows/ci.yml), [`.github/workflows/release.yml`](.github/workflows/release.yml) |
@@ -159,17 +159,17 @@ adb install -r app/app/build/outputs/apk/debug/app-debug.apk
 pm install -r app/app/build/outputs/apk/debug/app-debug.apk
 ```
 
-The app uses a **Material 3 Expressive-style** interface split into four compact bottom-navigation tabs (**iOS**, **Device**, **Terminal**, **Settings**) instead of one long scrolling page. Theme options are **System** (follows HyperOS light/dark), **Light** (white), and **Dark**, switchable in Settings.
+The app uses a **Material 3 Expressive-style** interface split into four compact bottom-navigation tabs (**iOS**, **Device**, **Logs**, **Settings**) instead of one long scrolling page. Theme options are **System** (follows HyperOS light/dark), **Light** (white), and **Dark**, switchable in Settings.
 
 - **iOS tab** — compact gradient hero, filled **Switch to iOS** + tonal **Check** pills, the **iOS firmware** card (Download IPSW / Cancel / Open Downloads / progress + SHA verification, plus **Initialize iOS** and **Reset** to build `image/root` from the cached IPSW with iDroid `fwprep`), and the **Runtime** card (**Get latest iKernel**, **Initialize stage**, and small **Import runtime file (.tar.gz)**).
 - **Device tab** — measured Xiaomi 15 facts plus a condensed hardware-bridge checklist.
-- **Terminal tab** — read-only shell output with **Run probe** and **Return to HyperOS** buttons and a short locked-bootloader safety note.
+- **Logs tab** — output from check, probe, stage, runtime import, image init/reset and return with **Run probe** and **Return to HyperOS** buttons and a short locked-bootloader safety note. Actions write their results here and switch to this tab automatically; they do not pop up result dialogs.
 - **Settings tab** — theme switcher (System / Light / Dark) and the iKernel integration switches (`config/ikernel.conf`): phone_display, panel, refresh, touch_rotate, dynamic_island, home_cores, root, log, guest_program, panel_port, panel_socket, audio_socket, gpu, bluetooth_socket, wifi_socket, battery_socket, torch_socket. **Save config** runs the stage-only `config-set`; **Reload** runs `config-get`.
 
 Actions:
 
 - **Download IPSW** — confirms, checks free space, and enqueues the pinned `iPhone14,7` iOS 27.2.1 (`24B156`) restore IPSW (11,435,790,353 bytes) through Android's system `DownloadManager` into the shared **Download** folder as `iPhone14,7_27.2.1_24B156_Restore.ipsw`. Progress stays on screen; download continues in the background with a system notification. When present in Downloads, the app checks the exact size and SHA-256 (`ebff2c5b…f854`) and reuses the verified file on later launches/resets without re-downloading. Cancel removes the partial download.
-- **Initialize iOS / Reset** — confirms, then runs `hyperios-ctl.sh init-image [--reset]`: verifies the cached IPSW in Downloads (size + SHA-256), runs iDroid `fwprep install -local-ipsw` into a staging root under `image/`, swaps it into `image/root` and writes `image/manifest.json`. Progress streams live into the Terminal tab and `check` runs after. `--reset` rebuilds while keeping the IPSW and runtime; the old root is preserved if fwprep fails.
+- **Initialize iOS / Reset** — confirms, then runs `hyperios-ctl.sh init-image [--reset]`: verifies the cached IPSW in Downloads (size + SHA-256), runs iDroid `fwprep install -local-ipsw` into a staging root under `image/`, swaps it into `image/root` and writes `image/manifest.json`. Progress streams live into the Logs tab and `check` runs after. `--reset` rebuilds while keeping the IPSW and runtime; the old root is preserved if fwprep fails.
 - **Get latest iKernel** — asks GitHub for the newest `runtime-ikernel-*` prerelease of `angelokimhui/Hyper-iOS`, downloads its `hyper-ios-ikernel-*.tar.gz` asset (iKernel + `fwprep`) into temporary app-private storage (64 MiB cap, size + `sha256:` digest check when provided), runs `hyperios-ctl.sh install-runtime <path>` (manifest + archive + iKernel/fwprep sha256 validation) and re-checks readiness. This is the preferred runtime path.
 - **Initialize stage** — confirms, then runs `hyperios-ctl.sh stage` + `check`; creates only the six stage directories under `/data/local/tmp/hyperios`.
 - **Import runtime file** — fallback: opens Android's document picker, copies the selected iKernel `.tar.gz` into app-private storage, and runs `hyperios-ctl.sh install-runtime <path>` after confirmation, then re-checks readiness. The package is validated (manifest, sha256, safe entries) and only the stage is written.
