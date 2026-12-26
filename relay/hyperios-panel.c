@@ -204,6 +204,10 @@ static uint64_t mono_ms(void) {
   return mono_ns() / 1000000ull;
 }
 
+static uint64_t mono_us(void) {
+  return mono_ns() / 1000ull;
+}
+
 // ---------------------------------------------------------------------------
 // KMS state and helpers
 // ---------------------------------------------------------------------------
@@ -1528,6 +1532,14 @@ static int build_candidates(Kms* k, Candidate* out, int max) {
         ADD(primaries[j], primaries[i], 1, 0); \
       } \
   } while (0)
+#define ADD_PRIMARY_PAIRS_DISTINCT() do { \
+    for (int i = 0; i < npr; i++) \
+      for (int j = i + 1; j < npr; j++) { \
+        if (primaries[i]->pipe_idx == primaries[j]->pipe_idx) continue; \
+        ADD(primaries[i], primaries[j], 1, 0); \
+        ADD(primaries[j], primaries[i], 1, 0); \
+      } \
+  } while (0)
 #define ADD_PRIMARY_OVERLAY() do { \
     for (int i = 0; i < npr; i++) \
       for (int j = 0; j < no; j++) { \
@@ -1543,9 +1555,10 @@ static int build_candidates(Kms* k, Candidate* out, int max) {
       } \
   } while (0)
   if (k->fast_panel) {
-    // The SDE planes that scale a linear ABGR8888 dumb buffer are the primary/VIG pair,
-    // so try those first instead of walking every overlay pair with a costly reset/mode commit.
-    ADD_PRIMARY_PAIRS();
+    // The SDE planes that scale a linear ABGR8888 dumb buffer are a pair of primary/VIG
+    // planes on different pipes, so try those first instead of walking every overlay pair
+    // with a costly reset/mode commit.
+    ADD_PRIMARY_PAIRS_DISTINCT();
     ADD_PRIMARY_OVERLAY();
     ADD_OVERLAY_PAIRS();
   } else {
@@ -1557,6 +1570,7 @@ static int build_candidates(Kms* k, Candidate* out, int max) {
   for (int i = 0; i < npr; i++) ADD(primaries[i], NULL, 0, 0);
 #undef ADD
 #undef ADD_PRIMARY_PAIRS
+#undef ADD_PRIMARY_PAIRS_DISTINCT
 #undef ADD_PRIMARY_OVERLAY
 #undef ADD_OVERLAY_PAIRS
   return n;
@@ -2605,16 +2619,20 @@ static int run_relay(const char* stage, int port, int connect_timeout_ms) {
   uint64_t frames = 0;
   uint64_t stats_ms = 0, first_ms = 0;
   uint64_t fast_direct = 0, fast_strided = 0, fast_scaled = 0;
+  uint64_t acc_head_us = 0, acc_acq_us = 0, acc_read_us = 0, acc_copy_us = 0, acc_flip_us = 0;
   int rc = 0;
 
   while (!g_stop) {
+    uint64_t t_head0 = mono_us();
     if (!read_full(sock, header, sizeof header)) {
       fprintf(stderr, "panel: panel link closed\n");
       break;
     }
+    uint64_t t_head1 = mono_us();
     uint32_t magic = rd32(header);
     uint32_t a = rd32(header + 4), b = rd32(header + 8), c = rd32(header + 12);
     if (magic == PL_MAGIC_FRAME) {
+      acc_head_us += t_head1 - t_head0;
       if (a == 0 || b == 0 || a > 8192 || b > 8192) {
         fprintf(stderr, "panel: invalid frame %ux%u\n", a, b);
         rc = 1;
@@ -2633,19 +2651,27 @@ static int run_relay(const char* stage, int port, int connect_timeout_ms) {
           frame = nf;
           frame_cap = size;
         }
+        uint64_t t_r0 = mono_us();
         if (!read_full(sock, frame, size)) {
           fprintf(stderr, "panel: panel link closed mid-frame\n");
           break;
         }
+        uint64_t t_r1 = mono_us();
+        acc_read_us += t_r1 - t_r0;
         KmsFb* back = &kms.fb[kms.back];
         scale_rgba_to_xrgb(frame, (int)a, (int)b, back->map, kms.panel_w, kms.panel_h,
                            (int)(back->pitch / 4u), 1);
+        uint64_t t_c1 = mono_us();
+        acc_copy_us += t_c1 - t_r1;
         if (!kms_flip(&kms)) {
           rc = 13;
           break;
         }
+        acc_flip_us += mono_us() - t_c1;
       } else {
+        uint64_t t_a0 = mono_us();
         int idx = kms_acquire_fb(&kms);
+        acc_acq_us += mono_us() - t_a0;
         if (idx < 0) {
           rc = 14;
           break;
@@ -2654,10 +2680,12 @@ static int run_relay(const char* stage, int port, int connect_timeout_ms) {
         int same_geom = ((uint32_t)kms.fb_w == a && (uint32_t)kms.fb_h == b);
         if (same_geom && fb->pitch == (uint32_t)(a * 4u)) {
           fast_direct++;
+          uint64_t t_r0 = mono_us();
           if (!read_full(sock, fb->map, size)) {
             fprintf(stderr, "panel: panel link closed mid-frame\n");
             break;
           }
+          acc_read_us += mono_us() - t_r0;
         } else {
           if (size > frame_cap) {
             uint8_t* nf = realloc(frame, size);
@@ -2665,10 +2693,13 @@ static int run_relay(const char* stage, int port, int connect_timeout_ms) {
             frame = nf;
             frame_cap = size;
           }
+          uint64_t t_r0 = mono_us();
           if (!read_full(sock, frame, size)) {
             fprintf(stderr, "panel: panel link closed mid-frame\n");
             break;
           }
+          uint64_t t_r1 = mono_us();
+          acc_read_us += t_r1 - t_r0;
           if (same_geom) {
             fast_strided++;
             size_t row = (size_t)a * 4u;
@@ -2680,11 +2711,14 @@ static int run_relay(const char* stage, int port, int connect_timeout_ms) {
             scale_rgba_to_xrgb(frame, (int)a, (int)b, fb->map, kms.fb_w, kms.fb_h,
                                (int)(fb->pitch / 4u), 0);
           }
+          acc_copy_us += mono_us() - t_r1;
         }
+        uint64_t t_f0 = mono_us();
         if (!kms_flip_fast(&kms, idx)) {
           rc = 15;
           break;
         }
+        acc_flip_us += mono_us() - t_f0;
       }
       frames++;
       if (frames == 1) {
@@ -2697,10 +2731,14 @@ static int run_relay(const char* stage, int port, int connect_timeout_ms) {
         uint64_t now_ms = mono_ms();
         double fps = (stats_ms && now_ms > stats_ms) ? 300000.0 / (double)(now_ms - stats_ms) : 0.0;
         stats_ms = now_ms;
-        fprintf(stderr, "panel: %llu frames shown (seq=%u%s fps=%.1f direct=%llu strided=%llu scaled=%llu)\n",
+        double d = 300.0 * 1000.0;
+        fprintf(stderr, "panel: %llu frames shown (seq=%u%s fps=%.1f head=%.1fms acq=%.1fms read=%.1fms copy=%.1fms flip=%.1fms direct=%llu strided=%llu scaled=%llu)\n",
                 (unsigned long long)frames, c, kms.fast_panel ? " fast-panel" : "", fps,
+                (double)acc_head_us / d, (double)acc_acq_us / d, (double)acc_read_us / d,
+                (double)acc_copy_us / d, (double)acc_flip_us / d,
                 (unsigned long long)fast_direct, (unsigned long long)fast_strided,
                 (unsigned long long)fast_scaled);
+        acc_head_us = acc_acq_us = acc_read_us = acc_copy_us = acc_flip_us = 0;
       }
     } else if (magic == PL_MAGIC_POWER) {
       // IDPW: a = panel on, b = refresh Hz, c = CoreBrightness slider + 1 (0 unavailable,
