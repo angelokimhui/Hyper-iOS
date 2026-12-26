@@ -834,7 +834,7 @@ public class MainActivity extends Activity {
         actions.setOrientation(LinearLayout.HORIZONTAL);
         actions.setLayoutParams(margins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 0, 0, 12));
         switchButton = filledButton("Switch to iOS");
-        LinearLayout.LayoutParams switchLp = new LinearLayout.LayoutParams(0, dp(52), 1.25f);
+        LinearLayout.LayoutParams switchLp = new LinearLayout.LayoutParams(0, dp(52), 1f);
         switchLp.rightMargin = dp(5);
         switchButton.setLayoutParams(switchLp);
         switchButton.setOnClickListener(v -> onSwitchTapped());
@@ -905,7 +905,7 @@ public class MainActivity extends Activity {
         initRow.setOrientation(LinearLayout.HORIZONTAL);
         initRow.setLayoutParams(margins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 10, 0, 0));
         initButton = filledButton("Initialize iOS");
-        LinearLayout.LayoutParams initLp = new LinearLayout.LayoutParams(0, dp(44), 1.25f);
+        LinearLayout.LayoutParams initLp = new LinearLayout.LayoutParams(0, dp(44), 1f);
         initLp.rightMargin = dp(5);
         initButton.setLayoutParams(initLp);
         initButton.setOnClickListener(v -> confirmInitImage(false));
@@ -936,7 +936,7 @@ public class MainActivity extends Activity {
         rtRow.setOrientation(LinearLayout.HORIZONTAL);
         rtRow.setLayoutParams(margins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 12, 0, 0));
         runtimeButton = filledButton("Get latest iKernel");
-        LinearLayout.LayoutParams runtimeLp = new LinearLayout.LayoutParams(0, dp(44), 1.25f);
+        LinearLayout.LayoutParams runtimeLp = new LinearLayout.LayoutParams(0, dp(44), 1f);
         runtimeLp.rightMargin = dp(5);
         runtimeButton.setLayoutParams(runtimeLp);
         runtimeButton.setOnClickListener(v -> confirmGetLatestRuntime());

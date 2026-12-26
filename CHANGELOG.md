@@ -5,6 +5,7 @@
 ### Fixed
 
 - **iOS firmware card divider removed:** the full-width line sitting flush under the Download IPSW/Open Downloads pill buttons looked like an offset underline; it is replaced by clean 18dp spacing above the Installation label.
+- **Equal-width button rows:** every paired-button row now uses a 50/50 weight split (Switch to iOS / Check, Download IPSW / Open Downloads, Initialize iOS / Reset, Get latest iKernel / Initialize stage, Run probe / Return to HyperOS, Save config / Reload); previously 1.25:1 weights made the left button wider on three rows.
 - **IPSW cache detection:** when MediaStore.Downloads does not expose the file created by the system DownloadManager/browser to this app, the app now falls back to a read-only root size check (`init-image --status-only`) of `/storage/emulated/0/Download/iPhone14,7_27.2.1_24B156_Restore.ipsw`, showing “Cached in Downloads · size matches” instead of falsely saying “Not in Downloads yet”. Initialize iOS still verifies full SHA-256.
 - Tests extended to 117 checks (`--status-only` present/missing/wrong-size).
 - App version 0.2.9 (versionCode 11).
