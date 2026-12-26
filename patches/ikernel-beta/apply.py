@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Apply Hyper iOS's non-zero-copy panel-link patches to an iDroid beta checkout.
+"""Apply Hyper iOS's copy-based panel-link patches to an iDroid beta checkout.
 
 Usage: apply.py /path/to/idroid
 """
@@ -31,9 +31,42 @@ def main() -> int:
         "kMaxFps",
     )
 
-    # Split front-buffer lock time into surface-hold vs GPU surface_lock wait.
+    # A held front surface now carries its IOSurface id so the frame writer can
+    # release it after a direct socket send (on another thread).
+    replace_once(
+        header,
+        "struct Picture {\n"
+        "  const uint8_t* pixels;\n"
+        "  uint32_t width, height;\n"
+        "  uint64_t bytes_per_row;\n"
+        "  bool rgba16f;\n"
+        "};\n",
+        "struct Picture {\n"
+        "  const uint8_t* pixels;\n"
+        "  uint32_t width, height;\n"
+        "  uint64_t bytes_per_row;\n"
+        "  bool rgba16f;\n"
+        "  uint32_t surface_id = 0;  // held IOSurface for this read (0: none)\n"
+        "};\n",
+        "Picture surface id",
+    )
+    replace_once(
+        header,
+        "void set_scanout(bool (*lock)(Picture*), void (*unlock)());\n",
+        "void set_scanout(bool (*lock)(Picture*), void (*unlock)(uint32_t));\n",
+        "set_scanout signature",
+    )
+
+    # Split front-buffer lock time into surface-hold vs GPU surface_lock wait, and
+    # release the held surface by id (writer thread may outlive the scanner read).
     replace_once(
         iokit,
+        "thread_local uint32_t t_front_read = 0;\n"
+        "\n"
+        "// The link's read of the front buffer. It holds the surface, not the front buffer's lock:\n"
+        "// making the pixels current may wait for the GPU, whose work on the surface may wait for a\n"
+        "// swap to be shown, and showing one takes the lock. (So a swap may come meanwhile, and what\n"
+        "// is read is then a later picture of that surface: one that was or will be on the screen.)\n"
         "bool front_lock(hostlink::Picture* out) {\n"
         "  uint32_t id;\n"
         "  {\n"
@@ -52,9 +85,18 @@ def main() -> int:
         "  // (Where the GPU works on the surface in place, its pixels are made current first.)\n"
         "  iosurface::cpu_reads(id);\n"
         "  return true;\n"
+        "}\n"
+        "void front_unlock() {\n"
+        "  if (t_front_read) iosurface::unhold(t_front_read);\n"
+        "  t_front_read = 0;\n"
         "}\n",
         "extern \"C\" uint64_t g_hio_front_hold_us = 0;\n"
         "extern \"C\" uint64_t g_hio_front_cpu_us = 0;\n"
+        "\n"
+        "// The link's read of the front buffer. It holds the surface, not the front buffer's lock:\n"
+        "// making the pixels current may wait for the GPU, whose work on the surface may wait for a\n"
+        "// swap to be shown, and showing one takes the lock. (So a swap may come meanwhile, and what\n"
+        "// is read is then a later picture of that surface: one that was or will be on the screen.)\n"
         "bool front_lock(hostlink::Picture* out) {\n"
         "  auto us_between = [](const timespec& a, const timespec& b) -> uint64_t {\n"
         "    const int64_t d = static_cast<int64_t>(b.tv_sec - a.tv_sec) * 1000000LL +\n"
@@ -75,15 +117,18 @@ def main() -> int:
         "    }\n"
         "    if (!iosurface::hold(id, &lay, &base)) return false;\n"
         "    *out = g_front.picture;\n"
+        "    out->surface_id = id;\n"
         "  }\n"
         "  clock_gettime(CLOCK_MONOTONIC, &t1);\n"
-        "  t_front_read = id;\n"
         "  // (Where the GPU works on the surface in place, its pixels are made current first.)\n"
         "  iosurface::cpu_reads(id);\n"
         "  clock_gettime(CLOCK_MONOTONIC, &t2);\n"
         "  g_hio_front_hold_us += us_between(t0, t1);\n"
         "  g_hio_front_cpu_us += us_between(t1, t2);\n"
         "  return true;\n"
+        "}\n"
+        "void front_unlock(uint32_t id) {\n"
+        "  if (id) iosurface::unhold(id);\n"
         "}\n",
         "front_lock timing",
     )
@@ -119,6 +164,28 @@ def main() -> int:
     )
     replace_once(
         source,
+        "std::atomic<void (*)()> g_scanout_unlock{nullptr};\n",
+        "std::atomic<void (*)(uint32_t)> g_scanout_unlock{nullptr};\n",
+        "scanout unlock type",
+    )
+    replace_once(
+        source,
+        "  unlock();\n"
+        "  *width = p.width;\n"
+        "  *height = p.height;\n",
+        "  unlock(p.surface_id);\n"
+        "  *width = p.width;\n"
+        "  *height = p.height;\n",
+        "scan unlock id",
+    )
+    replace_once(
+        source,
+        "void set_scanout(bool (*lock)(Picture*), void (*unlock)()) {\n",
+        "void set_scanout(bool (*lock)(Picture*), void (*unlock)(uint32_t)) {\n",
+        "set_scanout definition",
+    )
+    replace_once(
+        source,
         "  bool host_shown = true;  // it takes the pictures the GPU's host shows itself too (under g_lock)\n",
         "  bool host_shown = true;  // it takes the pictures the GPU's host shows itself too (under g_lock)\n"
         "  bool raw_bgra = false;  // opted into raw BGRA8 frames via 'IDPF' (under g_lock)\n"
@@ -141,14 +208,17 @@ def main() -> int:
         "IDPF handler",
     )
 
-    # Raw BGRA scan: fused NEON copy + cheap full-frame hash, with optional
-    # padding to the relay's mmap pitch so the relay can flat-receive a frame.
+    # Raw BGRA scan: when the guest stride matches the relay pitch, leave the front
+    # surface held and hand the writer a direct pointer (no user-space frame copy);
+    # otherwise keep the fused NEON copy+hash fallback into the slot buffer.
     scan_raw = r'''
-// Raw BGRA8 rows for the panel relay. Returns a full-frame hash and the stride
-// actually used (0: packed width*4 rows). w[1] of 'IDPF' may request a padded
-// row stride matching the relay's dumb-buffer pitch.
-uint64_t scan_raw(std::vector<uint8_t>* out, uint32_t* width, uint32_t* height,
-                  uint32_t want_stride, uint32_t* used_stride, uint32_t* lock_us, uint32_t* copy_us,
+// Raw BGRA8 rows for the panel relay. If the guest row stride matches the relay's
+// requested stride, returns a direct pointer to the held front surface (caller or
+// writer must unlock *held_id); otherwise copies into `out` padded to want_stride.
+uint64_t scan_raw(std::vector<uint8_t>* out, uint32_t want_stride,
+                  uint32_t* width, uint32_t* height,
+                  const uint8_t** direct, size_t* direct_bytes, uint32_t* held_id,
+                  uint32_t* used_stride, uint32_t* lock_us, uint32_t* copy_us,
                   uint32_t* hold_us, uint32_t* gpu_us) {
   auto lock = g_scanout_lock.load();
   auto unlock = g_scanout_unlock.load();
@@ -159,35 +229,42 @@ uint64_t scan_raw(std::vector<uint8_t>* out, uint32_t* width, uint32_t* height,
   if (!lock || !unlock || !lock(&p)) return 0;
   const uint64_t lock_t1 = now_us();
   if (p.rgba16f) {
-    unlock();
+    unlock(p.surface_id);
     return 0;
   }
   const size_t row = static_cast<size_t>(p.width) * 4;
   size_t stride = row;
   if (want_stride >= row && want_stride <= row + 4096 && want_stride <= (1u << 20)) stride = want_stride;
+  const bool can_direct = stride == p.bytes_per_row && p.bytes_per_row >= row &&
+                          p.bytes_per_row <= (1u << 20);
   size_t copy = row;
-  if (stride > row && p.bytes_per_row >= stride) copy = stride;
-  const size_t bytes = stride * p.height;
-  out->resize(bytes);
-  uint8_t* d = out->data();
+  uint8_t* d = nullptr;
+  if (!can_direct) {
+    if (stride > row && p.bytes_per_row >= stride) copy = stride;
+    out->resize(stride * p.height);
+    d = out->data();
+  }
   const uint8_t* s = p.pixels;
   constexpr uint64_t kPrime = 0x100000001b3ull;
   uint64_t h = 0xcbf29ce484222325ull ^ ((static_cast<uint64_t>(p.width) << 32) | p.height) ^
                (static_cast<uint64_t>(stride) << 17);
-  for (uint32_t y = 0; y < p.height; ++y, s += p.bytes_per_row, d += stride) {
+  for (uint32_t y = 0; y < p.height; ++y, s += p.bytes_per_row, d += can_direct ? 0 : stride) {
+    const size_t limit = can_direct ? row : copy;
     size_t x = 0;
     uint64_t rh = 0;
 #ifdef __aarch64__
     uint64x2_t acc = vdupq_n_u64(0);
-    for (; x + 64 <= copy; x += 64) {
+    for (; x + 64 <= limit; x += 64) {
       uint8x16_t v0 = vld1q_u8(s + x);
       uint8x16_t v1 = vld1q_u8(s + x + 16);
       uint8x16_t v2 = vld1q_u8(s + x + 32);
       uint8x16_t v3 = vld1q_u8(s + x + 48);
-      vst1q_u8(d + x, v0);
-      vst1q_u8(d + x + 16, v1);
-      vst1q_u8(d + x + 32, v2);
-      vst1q_u8(d + x + 48, v3);
+      if (!can_direct) {
+        vst1q_u8(d + x, v0);
+        vst1q_u8(d + x + 16, v1);
+        vst1q_u8(d + x + 32, v2);
+        vst1q_u8(d + x + 48, v3);
+      }
       acc = veorq_u64(acc, vreinterpretq_u64_u8(v0));
       acc = veorq_u64(acc, vreinterpretq_u64_u8(v1));
       acc = veorq_u64(acc, vreinterpretq_u64_u8(v2));
@@ -195,33 +272,42 @@ uint64_t scan_raw(std::vector<uint8_t>* out, uint32_t* width, uint32_t* height,
     }
     rh = vgetq_lane_u64(acc, 0) ^ vgetq_lane_u64(acc, 1);
 #endif
-    if (x < copy) {
-      memcpy(d + x, s + x, copy - x);
-      for (; x + 8 <= copy; x += 8) {
+    if (x < limit) {
+      if (!can_direct) memcpy(d + x, s + x, limit - x);
+      for (; x + 8 <= limit; x += 8) {
         uint64_t v = 0;
-        memcpy(&v, d + x, sizeof v);
+        memcpy(&v, s + x, sizeof v);
         rh = (rh ^ v) * kPrime;
       }
-      for (; x < copy; ++x) rh = (rh ^ d[x]) * kPrime;
+      for (; x < limit; ++x) rh = (rh ^ s[x]) * kPrime;
     }
     h = (h ^ rh ^ (static_cast<uint64_t>(y + 1) * 0x9e3779b97f4a7c15ull)) * kPrime;
   }
   const uint64_t copy_t1 = now_us();
   const uint32_t src_stride = static_cast<uint32_t>(p.bytes_per_row);
   const uint32_t pw = p.width, ph = p.height;
-  unlock();
   *lock_us = static_cast<uint32_t>(lock_t1 - lock_t0);
   *copy_us = static_cast<uint32_t>(copy_t1 - lock_t1);
   *hold_us = static_cast<uint32_t>(g_hio_front_hold_us - hold0);
   *gpu_us = static_cast<uint32_t>(g_hio_front_cpu_us - gpu0);
+  if (can_direct) {
+    *direct = p.pixels;
+    *direct_bytes = stride * p.height;
+    *held_id = p.surface_id;
+  } else {
+    unlock(p.surface_id);
+    *direct = nullptr;
+    *direct_bytes = 0;
+    *held_id = 0;
+  }
+  *used_stride = static_cast<uint32_t>(stride != row ? stride : 0);
   static std::atomic<bool> logged{false};
   if (!logged.exchange(true)) {
-    logf("panel link: raw frame %ux%u row=%zu src_stride=%u out_stride=%zu copy=%zu", pw, ph, row, src_stride,
-         stride, copy);
+    logf("panel link: raw frame %ux%u row=%zu src_stride=%u out_stride=%zu copy=%zu direct=%d", pw, ph, row,
+         src_stride, stride, can_direct ? row : copy, can_direct ? 1 : 0);
   }
   *width = pw;
   *height = ph;
-  *used_stride = static_cast<uint32_t>(stride != row ? stride : 0);
   return h ? h : 1;
 }
 
@@ -236,11 +322,15 @@ uint64_t scan_raw(std::vector<uint8_t>* out, uint32_t* width, uint32_t* height,
     frame_writer = r'''
 // A panel client's frame writer: scanning and socket transmission overlap, so the
 // GPU surface wait/copy for the next frame need not wait for the previous ~12 MB send.
+// A slot can either own a copied buffer or point at a held front surface sent directly.
 struct PanelFrameWriter {
   struct Slot {
     std::vector<uint8_t> data;
     uint32_t header[4] = {};
     bool busy = false;  // scanner filling or writer sending (under queue_mu)
+    const uint8_t* direct = nullptr;
+    size_t direct_bytes = 0;
+    uint32_t hold_id = 0;
   };
   int fd = -1;
   Slot slots[2];
@@ -262,6 +352,9 @@ struct PanelFrameWriter {
     }
     int slot = !slots[0].busy ? 0 : 1;
     slots[slot].busy = true;
+    slots[slot].direct = nullptr;
+    slots[slot].direct_bytes = 0;
+    slots[slot].hold_id = 0;
     *fail = 0;
     return slot;
   }
@@ -272,10 +365,14 @@ struct PanelFrameWriter {
     }
     queue_cv.notify_all();
   }
-  void enqueue(int slot, const uint32_t header[4]) {
+  void enqueue(int slot, const uint32_t header[4], const uint8_t* direct, size_t direct_bytes,
+               uint32_t hold_id) {
     {
       std::lock_guard<std::mutex> hold(queue_mu);
       memcpy(slots[slot].header, header, sizeof slots[slot].header);
+      slots[slot].direct = direct;
+      slots[slot].direct_bytes = direct_bytes;
+      slots[slot].hold_id = hold_id;
       ready[(ready_head + ready_count) % 2] = slot;
       ++ready_count;
     }
@@ -288,6 +385,23 @@ struct PanelFrameWriter {
     }
     queue_cv.notify_all();
   }
+  void release_pending_holds() {
+    uint32_t ids[2] = {};
+    int n = 0;
+    {
+      std::lock_guard<std::mutex> hold(queue_mu);
+      for (int i = 0; i < 2; ++i) {
+        if (slots[i].hold_id) ids[n++] = slots[i].hold_id;
+        slots[i].hold_id = 0;
+        slots[i].direct = nullptr;
+        slots[i].direct_bytes = 0;
+      }
+    }
+    auto unlock = g_scanout_unlock.load(std::memory_order_acquire);
+    if (unlock) {
+      for (int i = 0; i < n; ++i) unlock(ids[i]);
+    }
+  }
 };
 
 void* panel_frame_writer_main(void* arg) {
@@ -296,6 +410,9 @@ void* panel_frame_writer_main(void* arg) {
   for (;;) {
     int slot = -1;
     uint32_t header[4] = {};
+    const uint8_t* direct = nullptr;
+    size_t direct_bytes = 0;
+    uint32_t hold_id = 0;
     {
       std::unique_lock<std::mutex> hold(w->queue_mu);
       w->queue_cv.wait(hold, [w] { return w->stop || w->failed || w->ready_count > 0; });
@@ -307,19 +424,35 @@ void* panel_frame_writer_main(void* arg) {
       w->ready_head = (w->ready_head + 1) % 2;
       --w->ready_count;
       memcpy(header, w->slots[slot].header, sizeof header);
+      direct = w->slots[slot].direct;
+      direct_bytes = w->slots[slot].direct_bytes;
+      hold_id = w->slots[slot].hold_id;
     }
     const uint64_t t0 = now_us();
     bool ok;
     {
       std::lock_guard<std::mutex> send(w->send_mu);
-      ok = write_all(w->fd, header, sizeof header) &&
-           write_all(w->fd, w->slots[slot].data.data(), w->slots[slot].data.size());
+      ok = write_all(w->fd, header, sizeof header);
+      if (ok) {
+        if (direct) {
+          ok = write_all(w->fd, direct, direct_bytes);
+        } else {
+          ok = write_all(w->fd, w->slots[slot].data.data(), w->slots[slot].data.size());
+        }
+      }
+    }
+    if (hold_id) {
+      auto unlock = g_scanout_unlock.load(std::memory_order_acquire);
+      if (unlock) unlock(hold_id);
     }
     const uint64_t t1 = now_us();
     {
       std::lock_guard<std::mutex> hold(w->queue_mu);
       if (!ok) w->failed = true;
       w->slots[slot].busy = false;
+      w->slots[slot].direct = nullptr;
+      w->slots[slot].direct_bytes = 0;
+      w->slots[slot].hold_id = 0;
     }
     w->queue_cv.notify_all();
     if (!ok) break;
@@ -469,12 +602,23 @@ void* panel_frame_writer_main(void* arg) {
         "    if (slot_fail) break;\n"
         "    pacer.note_scan(now_us(), scan_cap_fps);\n"
         "    uint32_t w = 0, h = 0, out_stride = 0, lock_us = 0, copy_us = 0, hold_us = 0, gpu_us = 0;\n"
+        "    const uint8_t* direct = nullptr;\n"
+        "    size_t direct_bytes = 0;\n"
+        "    uint32_t held_id = 0;\n"
         "    const uint64_t scan_t0 = now_us();\n"
-        "    uint64_t hash = raw_bgra ? scan_raw(&frames.slots[slot].data, &w, &h, raw_stride, &out_stride,\n"
-        "                                        &lock_us, &copy_us, &hold_us, &gpu_us)\n"
-        "                            : scan(&frames.slots[slot].data, &w, &h);\n"
+        "    uint64_t hash = 0;\n"
+        "    if (raw_bgra) {\n"
+        "      hash = scan_raw(&frames.slots[slot].data, raw_stride, &w, &h, &direct, &direct_bytes, &held_id,\n"
+        "                      &out_stride, &lock_us, &copy_us, &hold_us, &gpu_us);\n"
+        "    } else {\n"
+        "      hash = scan(&frames.slots[slot].data, &w, &h);\n"
+        "    }\n"
         "    const uint64_t scan_t1 = now_us();\n"
         "    if (!hash || hash == sent_hash) {\n"
+        "      if (held_id) {\n"
+        "        auto unlock = g_scanout_unlock.load(std::memory_order_acquire);\n"
+        "        if (unlock) unlock(held_id);\n"
+        "      }\n"
         "      frames.release(slot);\n"
         "      continue;  // nothing to show, or the same picture again\n"
         "    }\n"
@@ -483,7 +627,7 @@ void* panel_frame_writer_main(void* arg) {
         "    hdr[1] = w;\n"
         "    hdr[2] = h;\n"
         "    hdr[3] = seen;\n"
-        "    frames.enqueue(slot, hdr);\n"
+        "    frames.enqueue(slot, hdr, direct, direct_bytes, held_id);\n"
         "    if (stat_start_us == 0) stat_start_us = scan_t1;\n"
         "    stat_scan_us += scan_t1 - scan_t0;\n"
         "    stat_lock_us += lock_us;\n"
@@ -511,10 +655,11 @@ void* panel_frame_writer_main(void* arg) {
         "  frames.finish();\n"
         "  shutdown(fd, SHUT_RDWR);\n"
         "  pthread_join(writer, nullptr);\n"
+        "  frames.release_pending_holds();\n"
         "  pthread_join(reader, nullptr);\n",
         "writer join",
     )
-    print("patched iDroid beta: kMaxFps=120, stride-padded raw BGRA8 async panel link, fused scan")
+    print("patched iDroid beta: kMaxFps=120, direct held-surface raw send + copy fallback")
     return 0
 
 

@@ -595,10 +595,11 @@ static int caps_key_int(const char* caps, const char* key, int* out) {
   return 0;
 }
 
-static int kms_create_fb(Kms* k, KmsFb* fb, uint32_t width, uint32_t height, uint32_t format) {
+static int kms_create_fb_geom(Kms* k, KmsFb* fb, uint32_t width, uint32_t alloc_width, uint32_t height,
+                              uint32_t format) {
   struct drm_mode_create_dumb cd;
   memset(&cd, 0, sizeof cd);
-  cd.width = width;
+  cd.width = alloc_width;
   cd.height = height;
   cd.bpp = 32;
   if (xioctl(k->fd, DRM_IOCTL_MODE_CREATE_DUMB, &cd) < 0) {
@@ -619,14 +620,16 @@ static int kms_create_fb(Kms* k, KmsFb* fb, uint32_t width, uint32_t height, uin
   }
   struct drm_mode_fb_cmd2 fbc;
   memset(&fbc, 0, sizeof fbc);
-  fbc.width = cd.width;
+  // The ADDFB2 width is the visible panel-link width; the larger dumb pitch gives
+  // headroom for direct receives of the guest's aligned rows.
+  fbc.width = width;
   fbc.height = cd.height;
   fbc.pixel_format = format;
   fbc.handles[0] = cd.handle;
   fbc.pitches[0] = cd.pitch;
   if (xioctl(k->fd, DRM_IOCTL_MODE_ADDFB2, &fbc) < 0) {
-    fprintf(stderr, "panel: ADDFB2 failed (%ux%u fmt=0x%x pitch=%u): %s\n", cd.width, cd.height, format,
-            cd.pitch, strerror(errno));
+    fprintf(stderr, "panel: ADDFB2 failed (%ux%u alloc=%ux%u fmt=0x%x pitch=%u): %s\n", width, cd.height,
+            cd.width, cd.height, format, cd.pitch, strerror(errno));
     munmap(map, cd.size);
     return 0;
   }
@@ -636,10 +639,14 @@ static int kms_create_fb(Kms* k, KmsFb* fb, uint32_t width, uint32_t height, uin
   fb->pitch = cd.pitch;
   fb->size = cd.size;
   fb->map = map;
-  fb->width = (int)cd.width;
+  fb->width = (int)width;
   fb->height = (int)cd.height;
   fb->format = format;
   return 1;
+}
+
+static int kms_create_fb(Kms* k, KmsFb* fb, uint32_t width, uint32_t height, uint32_t format) {
+  return kms_create_fb_geom(k, fb, width, width, height, format);
 }
 
 static void kms_destroy_fb(Kms* k, KmsFb* fb) {
@@ -1617,7 +1624,14 @@ static int kms_modeset(Kms* k) {
     return 0;
   }
   for (int fi = 0; fi < k->fb_count; fi++) {
-    if (!kms_create_fb(k, &k->fb[fi], (uint32_t)k->fb_w, (uint32_t)k->fb_h, k->fb_format)) return 0;
+    uint32_t alloc_w = (uint32_t)k->fb_w;
+    if (k->fast_panel) {
+      // Match the guest IOSurface's 256-byte-aligned row stride (1170x4 -> 4864) so
+      // the panel link can receive a frame straight from the held front surface.
+      alloc_w = (((uint32_t)k->fb_w * 4u + 255u) & ~255u) / 4u;
+    }
+    if (!kms_create_fb_geom(k, &k->fb[fi], (uint32_t)k->fb_w, alloc_w, (uint32_t)k->fb_h, k->fb_format))
+      return 0;
   }
   if (k->fast_panel) {
     fprintf(stderr, "panel: fast panel buffers %dx%d fmt=XRGB8888 raw-BGRA x%d pitch=%u (SDE hardware scaler)\n",
