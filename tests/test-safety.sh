@@ -269,7 +269,6 @@ check_eq "config-set needs key=value" "2" "$rc"
 check_eq "config-set refused writes did not corrupt file" "yes" "$(if grep -q '^phone_display=1200x2670@2$' "$CFG_STAGE/config/ikernel.conf"; then echo yes; else echo no; fi)"
 
 # 16. Image installation: IPSW verify-only, fake fwprep init, already-initialized, reset, refusals.
-CACHE_TMP="$TMP/ipsw-cache-src"
 FAKE_IPSW="$TMP/fake-iphone.ipsw"
 printf 'PK\003\004fake-ipsw-content-for-hyper-ios-tests\n' > "$FAKE_IPSW"
 FAKE_SIZE=$(wc -c < "$FAKE_IPSW" | tr -d ' ')

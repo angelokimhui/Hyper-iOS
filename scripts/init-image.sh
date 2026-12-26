@@ -16,7 +16,6 @@ set -u
 VERSION="0.2.6"
 DEFAULT_STAGE="/data/local/tmp/hyperios"
 STAGE="${HYPERIOS_STAGE:-$DEFAULT_STAGE}"
-SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 PATH="/system/bin:/system/xbin:/vendor/bin:${PATH:-/usr/bin:/bin}"
 export PATH
 LC_ALL=C
