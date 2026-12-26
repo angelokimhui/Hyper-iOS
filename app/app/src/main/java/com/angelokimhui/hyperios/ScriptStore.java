@@ -17,7 +17,9 @@ import java.nio.charset.StandardCharsets;
  * (and the scripts themselves only read the phone).
  */
 final class ScriptStore {
-    private static final String[] SCRIPTS = {"hyperios-ctl.sh", "probe-device.sh"};
+    private static final String[] SCRIPTS = {
+            "hyperios-ctl.sh", "probe-device.sh", "install-runtime.sh", "hyperios-launch"
+    };
 
     private ScriptStore() {}
 
@@ -77,6 +79,15 @@ final class ScriptStore {
         } catch (Exception e) {
             return new RootShell.Result(-1, "Could not prepare bundled scripts: " + e.getMessage(), false, false);
         }
+    }
+
+    static File importFile(Context context) {
+        File dir = new File(context.getFilesDir(), "import");
+        if (!dir.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            dir.mkdirs();
+        }
+        return new File(dir, "runtime-package.tgz");
     }
 
     static void saveReport(Context context, String name, String text) {

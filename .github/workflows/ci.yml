@@ -96,7 +96,7 @@ jobs:
       - name: Shell syntax
         run: |
           set -eu
-          for f in scripts/*.sh tests/*.sh; do
+          for f in scripts/*.sh scripts/hyperios-launch tests/*.sh; do
             sh -n "$f"
           done
           echo "shell syntax ok"
@@ -109,7 +109,7 @@ jobs:
             sudo apt-get install -y -qq shellcheck
           fi
           shellcheck --version | head -n 2
-          shellcheck -s sh scripts/*.sh tests/*.sh
+          shellcheck -s sh scripts/*.sh scripts/hyperios-launch tests/*.sh
 
       - name: Safety and policy tests
         run: |
@@ -176,7 +176,8 @@ jobs:
           gradle -p app :app:assembleDebug :app:assembleRelease --no-daemon --stacktrace
           ls -lh app/app/build/outputs/apk/debug/app-debug.apk
           ls -lh app/app/build/outputs/apk/release/app-release.apk
-          unzip -l app/app/build/outputs/apk/release/app-release.apk | grep -E 'assets/scripts/(hyperios-ctl|probe-device)\.sh'
+          unzip -l app/app/build/outputs/apk/release/app-release.apk | grep -E 'assets/scripts/(hyperios-ctl|probe-device|install-runtime)\.sh'
+          unzip -l app/app/build/outputs/apk/release/app-release.apk | grep -E 'assets/scripts/hyperios-launch$'
           if unzip -l app/app/build/outputs/apk/release/app-release.apk | grep -Ei '\.(ipsw|dmg|aea|img|kc)$'; then
             echo "policy: firmware file found inside APK" >&2
             exit 1

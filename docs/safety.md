@@ -17,18 +17,24 @@ Hyper iOS is built for a **locked-bootloader Xiaomi 15 with temporary KernelSU r
 | --- | --- | --- |
 | Path guard | `scripts/hyperios-ctl.sh` `validate_stage`, `assert_safe_path` | Stage must be `/data/local/tmp/hyperios` unless a dev override is set; rejects `..`, `.`, symlinked stage, system/vendor/product/odm/boot/dev/proc/sys/apex/metadata/data-misc/adb paths |
 | Policy lint | `scripts/check-policy.sh` | Fails on forbidden flash/partition primitives in scripts and app sources; forbids `REBOOT`, `INSTALL_PACKAGES`, `WRITE_SECURE_SETTINGS`, `MOUNT_UNMOUNT_FILESYSTEMS` and `sharedUserId=android.uid.system`; rejects tracked firmware/binary files |
-| Offline tests | `tests/test-safety.sh` | 41 checks: version/help, path refusals, custom-stage override, symlink refusal, stage-only directory creation, read-only preflight, unsupported device, switch refusal, stale/unrelated PID refusal, probe argument refusal, probe fixture output, policy lint |
-| CI | `.github/workflows/ci.yml`, `release.yml` | Runs the tests in CI and before releases; checks APK assets for scripts and rejects firmware-like files inside the APK |
+| Runtime installer | `scripts/install-runtime.sh` | Stage-only target; rejects absolute/`..`/symlink/special/unexpected archive entries before extraction; requires `runtime.manifest` (`name=ikernel`, `arch=arm64`, 64-hex sha256) and verifies the actual `bin/ikernel` hash; restores the old runtime on failure; installs `bin/hyperios-launch` + default config |
+| Launcher | `scripts/hyperios-launch` | Stage-only; strict `KEY=VALUE` config allowlist (no `eval`, whitespace/unknown keys refused); relative guest root inside stage; refuses existing live session; writes `logs/session.pid` + `logs/ikernel.log`; forwards TERM/INT/HUP to the child and removes the PID file |
+| Offline tests | `tests/test-safety.sh` | 73 checks: version/help, path refusals, custom-stage override, symlink refusal, stage-only directory creation, read-only preflight, unsupported device, switch refusal, stale/unrelated PID refusal, probe argument refusal, probe fixture output, launcher `--print`, runtime dir/tar import, bad hash refusal, symlink/traversal archive refusal, policy lint |
+| CI | `.github/workflows/ci.yml`, `release.yml` | Runs the tests in CI and before releases; checks APK assets for all four scripts and rejects firmware-like files inside the APK; path-filtered to avoid unnecessary builds |
+| Runtime package build | `.github/workflows/ikernel.yml` | Manual-only; builds upstream iDroid `ikernel` with NDK 29, packages binary + GPL license + source notice + manifest; no Apple files; never triggered by push/PR |
 | App permissions | `app/app/src/main/AndroidManifest.xml` | Requests no permissions; no INTERNET, storage, reboot, install or settings access |
-| App storage | `ScriptStore` | Copies APK-bundled scripts to app `files/scripts`; stores probe text only in `files/reports` |
+| App storage | `ScriptStore` | Copies APK-bundled scripts to app `files/scripts`; stores probe text in `files/reports`; copies a user-picked runtime package into `files/import` temporarily and deletes it after install |
 | Read-only probe | `scripts/probe-device.sh` | No arguments, no writes; allowlisted props, named paths; excludes serial/uniq/MAC/IMEI; prints to stdout |
 | Return hook | `scripts/hyperios-ctl.sh return` | Only `SIGTERM`; PID must be numeric, live, and have `hyperios`/`ikernel` in cmdline; stage-only pidfile |
 
 ## 3. What the app does when you tap
 
-- **Run read-only probe:** installs the bundled scripts into app-private `files/scripts` (overwriting the previous copy), runs `sh hyperios-ctl.sh probe` through `su -c` if root is granted, otherwise via `sh`; the probe itself only reads. On success the text is saved to `files/reports/probe-latest.txt` and shown in the terminal. It does not create `/data/local/tmp/hyperios`.
-- **Check readiness / Switch to iOS:** runs `sh hyperios-ctl.sh check` through root if available. Check is read-only. It reports missing runtime/image and displays a dialog explaining that staging is required. No launcher is bundled, so no process is started and nothing is written.
-- The app does **not** run `stage`, `switch`, or `return` from the UI in this release. Those remain explicit shell commands.
+- **Initialize stage:** after a confirmation dialog, runs `hyperios-ctl.sh stage` then `check`. Stage creates only `/data/local/tmp/hyperios/{bin,runtime,config,image,logs,reports}`; check is read-only.
+- **Import runtime:** opens Android's system document picker; after you pick a `.tar.gz` and confirm, the app copies it into app-private `files/import/runtime-package.tgz` (256 MiB cap), runs `hyperios-ctl.sh install-runtime <path>` through root, deletes the temporary copy and re-runs `check`. Only the stage is written after archive/manifest/sha256 validation.
+- **Return to HyperOS:** after confirmation, runs `hyperios-ctl.sh return`; it only sends `SIGTERM` to a verified live iKernel PID.
+- **Run read-only probe:** installs the bundled scripts into app-private `files/scripts`, runs `sh hyperios-ctl.sh probe` through `su -c` if root is granted, otherwise via `sh`; the probe only reads. On success the text is saved to `files/reports/probe-latest.txt` and shown in the terminal.
+- **Check readiness / Switch to iOS:** runs `sh hyperios-ctl.sh check` through root if available (read-only). The switch stays a preflight gate (no background session service yet); when ready it tells you the Termux switch command instead of launching iKernel from the app. It never writes anything itself.
+- The app has **no** automatic startup action, no background service, no INTERNET permission and no device-wide settings changes. Nothing runs on launch beyond reading public device facts and the last saved probe report.
 
 ## 4. On-device footprint (initial bring-up, 2026-12-26)
 
@@ -37,8 +43,8 @@ During the first bring-up, the maintainer's test Xiaomi 15 was touched only in t
 | Location | What it is | How to remove |
 | --- | --- | --- |
 | Installed app package `com.angelokimhui.hyperios` | Normal `/data/app` package install of the debug APK; not a system app | `pm uninstall com.angelokimhui.hyperios` (or Android Settings → Apps) |
-| `/data/user/0/com.angelokimhui.hyperios/files/` | App-private copies of `hyperios-ctl.sh` and `probe-device.sh`, plus `reports/probe-latest.txt` | Removed with the app uninstall |
-| `/data/local/tmp/hyperios/{bin,runtime,config,image,logs,reports}` | Empty stage directories created by `hyperios-ctl.sh stage` | `rm -rf /data/local/tmp/hyperios` |
+| `/data/user/0/com.angelokimhui.hyperios/files/` | App-private copies of the bundled scripts, plus `reports/probe-latest.txt` (and a transient `import/runtime-package.tgz` only during a user-initiated import) | Removed with the app uninstall |
+| `/data/local/tmp/hyperios/{bin,runtime,config,image,logs,reports}` | Empty stage directories created by `hyperios-ctl.sh stage`; no runtime or image was imported during bring-up | `rm -rf /data/local/tmp/hyperios` |
 
 No file was written to `/system`, `/vendor`, `/product`, `/odm`, `/boot`, `/init_boot`, `/vendor_boot`, `/metadata`, `/data/adb`, or `/dev/block/*`; no partition was mounted rw, flashed or repartitioned; the bootloader remains locked. The repository's probe is read-only, and future on-device steps should be run only by the owner after reviewing them. Installing or launching the app, staging directories, or testing a future runtime is always optional and never automatic.
 

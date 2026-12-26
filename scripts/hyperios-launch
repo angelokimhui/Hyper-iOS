@@ -1,0 +1,239 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Hyper iOS iKernel launcher.
+#
+# Started by `hyperios-ctl.sh switch` as:
+#   "$STAGE/bin/hyperios-launch" --stage "$STAGE"
+#
+# It reads $STAGE/config/ikernel.conf, checks that the staged iDroid iKernel and
+# image root exist, then runs them as a child while recording the iKernel PID in
+# $STAGE/logs/session.pid. The launcher never writes outside $STAGE, never grabs
+# side keys, and never flashes or remounts a partition.
+
+set -u
+
+VERSION="0.2.0"
+DEFAULT_STAGE="/data/local/tmp/hyperios"
+STAGE="${HYPERIOS_STAGE:-$DEFAULT_STAGE}"
+MODE="run"
+SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+PATH="/system/bin:/system/xbin:/vendor/bin:${PATH:-/usr/bin:/bin}"
+export PATH
+LC_ALL=C
+export LC_ALL
+
+say() { printf '%s\n' "$*"; }
+refuse() { printf 'hyperios-launch: refused: %s\n' "$*" >&2; exit 2; }
+usage() {
+  cat <<EOF
+hyperios-launch ($VERSION) - Hyper iOS iKernel runtime launcher
+
+usage: hyperios-launch [--stage DIR] [--print]
+       hyperios-launch --help
+       hyperios-launch --version
+
+  --stage DIR   Stage directory (default: $DEFAULT_STAGE)
+  --print       Validate and print the iKernel command without running it
+EOF
+}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --stage)
+      [ "$#" -ge 2 ] || refuse "--stage needs a value"
+      STAGE=$2
+      shift 2
+      ;;
+    --stage=*)
+      STAGE=${1#--stage=}
+      shift
+      ;;
+    --print)
+      MODE="print"
+      shift
+      ;;
+    --help|-h)
+      usage
+      exit 0
+      ;;
+    --version)
+      say "hyperios-launch version=$VERSION"
+      exit 0
+      ;;
+    *)
+      refuse "unknown argument: $1"
+      ;;
+  esac
+done
+
+# --- stage safety ---------------------------------------------------------
+case "$STAGE" in
+  ""|/*) ;;
+  *) refuse "stage must be an absolute path" ;;
+esac
+while [ "${STAGE%/}" != "$STAGE" ] && [ "$STAGE" != "/" ]; do
+  STAGE=${STAGE%/}
+done
+case "/$STAGE/" in
+  *"/../"*|*"/./"*) refuse "stage path must not contain . or .." ;;
+esac
+if [ "$STAGE" != "$DEFAULT_STAGE" ] && [ "${HYPERIOS_ALLOW_CUSTOM_STAGE:-0}" != "1" ]; then
+  refuse "custom stage requires HYPERIOS_ALLOW_CUSTOM_STAGE=1 (default: $DEFAULT_STAGE)"
+fi
+case "$STAGE" in
+  /|/system|/system/*|/vendor|/vendor/*|/product|/product/*|/odm|/odm/*|/boot|/boot/*|/init_boot|/init_boot/*|/vendor_boot|/vendor_boot/*|/dev|/dev/*|/proc|/proc/*|/sys|/sys/*|/apex|/apex/*|/metadata|/metadata/*|/data/misc|/data/misc/*|/data/adb|/data/adb/*|/data/system|/data/system/*|/data/app|/data/app/*|/data/dalvik-cache|/data/dalvik-cache/*)
+    refuse "stage may not point at a system, boot or device path: $STAGE" ;;
+esac
+[ -L "$STAGE" ] && refuse "stage must not be a symlink: $STAGE"
+
+RUNTIME_DIR="$STAGE/runtime"
+IKERNEL="$RUNTIME_DIR/bin/ikernel"
+GPUHOST="$RUNTIME_DIR/bin/ikernel-gpuhost"
+MANIFEST="$RUNTIME_DIR/runtime.manifest"
+CONF="$STAGE/config/ikernel.conf"
+LOGDIR="$STAGE/logs"
+PIDFILE="$LOGDIR/session.pid"
+LOGFILE="$LOGDIR/ikernel.log"
+
+[ -x "$IKERNEL" ] || refuse "iKernel binary missing or not executable: $IKERNEL (import a runtime first)"
+[ -f "$MANIFEST" ] || refuse "runtime manifest missing: $MANIFEST"
+
+# --- config (strict KEY=VALUE allowlist, no eval) -------------------------
+phone_display="1200x2670@3"
+panel="1200x2670@520"
+refresh="120"
+dynamic_island="activities"
+touch_rotate="0"
+home_cores="1"
+root_rel="image/root"
+log_mask=""
+panel_port=""
+panel_socket=""
+audio_socket=""
+gpu_socket=""
+bluetooth_socket=""
+wifi_socket=""
+battery_socket=""
+torch_socket=""
+guest_program="/sbin/launchd"
+
+if [ -f "$CONF" ]; then
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      ""|\#*) continue ;;
+      *=*) ;;
+      *) refuse "config line is not KEY=VALUE: $line" ;;
+    esac
+    key=${line%%=*}
+    val=${line#*=}
+    case "$val" in
+      *[[:space:]]*) refuse "config value must not contain whitespace: $key" ;;
+    esac
+    case "$key" in
+      phone_display) phone_display=$val ;;
+      panel) panel=$val ;;
+      refresh) refresh=$val ;;
+      dynamic_island) dynamic_island=$val ;;
+      touch_rotate) touch_rotate=$val ;;
+      home_cores) home_cores=$val ;;
+      root) root_rel=$val ;;
+      log) log_mask=$val ;;
+      panel_port) panel_port=$val ;;
+      panel_socket) panel_socket=$val ;;
+      audio_socket) audio_socket=$val ;;
+      gpu) gpu_socket=$val ;;
+      bluetooth_socket) bluetooth_socket=$val ;;
+      wifi_socket) wifi_socket=$val ;;
+      battery_socket) battery_socket=$val ;;
+      torch_socket) torch_socket=$val ;;
+      guest_program) guest_program=$val ;;
+      *) refuse "unknown config key in $CONF: $key" ;;
+    esac
+  done < "$CONF"
+fi
+
+# Validate the guest root stays inside the stage unless it is the default relative path.
+case "$root_rel" in
+  ""|/*) refuse "config root must be a relative path inside the stage" ;;
+  *..*) refuse "config root must not contain .." ;;
+esac
+GUEST_ROOT="$STAGE/$root_rel"
+if [ ! -d "$GUEST_ROOT" ]; then
+  refuse "iOS image root missing: $GUEST_ROOT (prepare image/root and image/manifest.json first)"
+fi
+
+case "$home_cores" in 0|1) ;; *) refuse "home_cores must be 0 or 1" ;; esac
+case "$dynamic_island" in activities|always) ;; *) refuse "dynamic_island must be activities or always" ;; esac
+case "$guest_program" in /*) ;; *) refuse "guest_program must be an absolute guest path" ;; esac
+[ -n "$phone_display" ] || refuse "phone_display must not be empty"
+
+# --- build command (positional params, never eval) ------------------------
+set -- "$IKERNEL" --root "$GUEST_ROOT"
+[ -n "$phone_display" ] && set -- "$@" --phone-display "$phone_display"
+[ -n "$panel" ] && set -- "$@" --panel "$panel"
+[ -n "$refresh" ] && set -- "$@" --refresh "$refresh"
+[ -n "$dynamic_island" ] && set -- "$@" --dynamic-island "$dynamic_island"
+[ -n "$touch_rotate" ] && set -- "$@" --touch-rotate "$touch_rotate"
+[ "$home_cores" = "1" ] && set -- "$@" --home-cores
+[ -n "$log_mask" ] && set -- "$@" --log "$log_mask"
+[ -n "$panel_port" ] && set -- "$@" --panel-port "$panel_port"
+[ -n "$panel_socket" ] && set -- "$@" --panel-socket "$panel_socket"
+[ -n "$audio_socket" ] && set -- "$@" --audio-socket "$audio_socket"
+if [ -n "$gpu_socket" ] && [ -x "$GPUHOST" ]; then
+  set -- "$@" --gpu "$gpu_socket"
+fi
+[ -n "$bluetooth_socket" ] && set -- "$@" --bluetooth-socket "$bluetooth_socket"
+[ -n "$wifi_socket" ] && set -- "$@" --wifi-socket "$wifi_socket"
+[ -n "$battery_socket" ] && set -- "$@" --battery-socket "$battery_socket"
+[ -n "$torch_socket" ] && set -- "$@" --torch-socket "$torch_socket"
+set -- "$@" "$guest_program"
+
+if [ "$MODE" = "print" ]; then
+  printf 'ikernel-command:'
+  for arg in "$@"; do
+    printf " '%s'" "$(printf '%s' "$arg" | sed "s/'/'\\\\''/g")"
+  done
+  printf '\n'
+  exit 0
+fi
+
+# --- run ------------------------------------------------------------------
+[ "$(id -u 2>/dev/null || echo 1)" = "0" ] || refuse "iKernel launch requires root (temporary root is enough)"
+mkdir -p "$LOGDIR" || refuse "cannot create log directory: $LOGDIR"
+case "/$LOGDIR/" in
+  *"/../"*|*"/./"*) refuse "unsafe log directory: $LOGDIR" ;;
+esac
+if [ -f "$PIDFILE" ]; then
+  old_pid=$(tr -d ' \t\r\n' < "$PIDFILE" 2>/dev/null || true)
+  case "$old_pid" in
+    ""|*[!0-9]*) ;;
+    *)
+      if [ -r "/proc/$old_pid/cmdline" ] && tr '\0' ' ' < "/proc/$old_pid/cmdline" 2>/dev/null | grep -q 'ikernel'; then
+        refuse "an iKernel session is already recorded as pid $old_pid"
+      fi
+      ;;
+  esac
+fi
+
+say "hyperios-launch: starting iKernel (stage=$STAGE root=$GUEST_ROOT)"
+printf '\n=== hyperios-launch %s: %s ===\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || echo unknown)" "$*" >> "$LOGFILE" 2>/dev/null || true
+
+"$@" >> "$LOGFILE" 2>&1 &
+child=$!
+printf '%s\n' "$child" > "$PIDFILE"
+
+cleanup() {
+  rm -f "$PIDFILE" 2>/dev/null || true
+}
+on_signal() {
+  kill -TERM "$child" 2>/dev/null || true
+}
+trap cleanup EXIT
+trap on_signal TERM INT HUP
+
+wait "$child"
+status=$?
+cleanup
+trap - EXIT TERM INT HUP
+say "hyperios-launch: iKernel exited with status $status (log: $LOGFILE)"
+exit "$status"

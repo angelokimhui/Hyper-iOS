@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.2.0 — 2026-12-26
+
+iKernel runtime staging and app actions.
+
+### Added
+
+- **`scripts/install-runtime.sh`**: validates and installs an iDroid iKernel runtime package (directory or `.tar.gz`) into `/data/local/tmp/hyperios`: archive type/entry allowlist, `runtime.manifest`, `name=ikernel`, `arch=arm64`, 64-hex sha256 verified against `bin/ikernel`; restores the previous runtime on failure; installs `bin/hyperios-launch` and a default `config/ikernel.conf`.
+- **`scripts/hyperios-launch`**: stage-only iKernel launcher. Strict `KEY=VALUE` config allowlist (no `eval`), validates guest root under the stage, starts `runtime/bin/ikernel --root image/root … /sbin/launchd`, records `logs/session.pid`, logs to `logs/ikernel.log`, forwards TERM/INT/HUP to the child, supports `--print`.
+- **`.github/workflows/ikernel.yml`** (manual dispatch only): builds upstream iDroid iKernel at a chosen ref (default `v0.12.0`) with NDK 29 for arm64 Android, strips it, packages `bin/ikernel` + GPL license + source notice + `runtime.manifest`, and publishes/updates a `runtime-ikernel-<ref>` prerelease + artifact. No Apple files; never triggered by push/PR.
+- **App (v0.2.0, versionCode 2)**: new **Runtime & session** card with **Initialize stage**, **Import runtime** (system document picker → app-private copy → validated stage install → readiness check), and **Return to HyperOS** (confirmed `SIGTERM` to verified recorded iKernel PID). `ScriptStore` now bundles `install-runtime.sh` and `hyperios-launch`.
+- **`hyperios-ctl.sh`**: new `install-runtime PKG` command; `check` now requires `runtime/bin/ikernel`, `runtime/runtime.manifest`, `bin/hyperios-launch`, `image/manifest.json` and `image/root`; version 0.2.0.
+- **Tests**: 73 offline checks including runtime install (dir + tar.gz), bad hash refusal, symlink archive refusal, path traversal refusal, launcher `--print`, and stage-only behavior.
+- **Docs**: architecture/runtime/safety updated for the implemented runtime package, launcher contract, `ikernel.conf` keys and remaining hostlink/image-root gaps.
+
+### Still missing
+
+- `image/root` preparation from an iOS IPSW (`fwprep`) is not integrated.
+- Hostlink panel/audio/battery/Wi-Fi/Bluetooth relays and an Android foreground session service are not implemented; the app's Switch remains a gate and no iKernel session has been run on the Xiaomi 15 yet.
+
 ## 0.1.0 — 2026-12-26
 
 Initial bring-up scaffold for the Xiaomi 15 (`dada`, `SM8750`, `sun`) on a locked bootloader with temporary KernelSU root.

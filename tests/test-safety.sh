@@ -29,6 +29,35 @@ check_contains() {
     *) not_ok "$_desc (missing: $_needle)" ;;
   esac
 }
+sha256_file() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print $1}'
+  else
+    shasum -a 256 "$1" | awk '{print $1}'
+  fi
+}
+make_runtime_pkg() {
+  _dir=$1
+  _ver=$2
+  mkdir -p "$_dir/bin"
+  cat > "$_dir/bin/ikernel" <<'EOF'
+#!/bin/sh
+echo "fake ikernel"
+EOF
+  chmod +x "$_dir/bin/ikernel"
+  cat > "$_dir/runtime.manifest" <<EOF
+runtime_format=1
+name=ikernel
+version=$_ver
+source_repo=https://example.invalid/idroid
+source_ref=test
+source_commit=0000000000000000000000000000000000000000
+arch=arm64
+sha256=$(sha256_file "$_dir/bin/ikernel")
+license=GPL-3.0-or-later
+EOF
+  printf 'fake license\n' > "$_dir/LICENSE.ikernel"
+}
 
 # Fixture getprop for a Xiaomi 15 (dada) on HyperOS 4.
 cat > "$TMP/getprop" <<'EOF'
@@ -141,7 +170,80 @@ check_eq "probe exits 0" "0" "$rc"
 check_contains "probe uses getprop fixture" "ro.product.model=24129PN74G" "$out"
 check_contains "probe ends with marker" "probe=done" "$out"
 
-# 11. Policy lint passes on the tree.
+# 11. Launcher help/version work without a stage.
+out=$(sh "$ROOT/scripts/hyperios-launch" --version 2>&1); rc=$?
+check_eq "launcher --version" "0" "$rc"
+check_contains "launcher version text" "hyperios-launch version=" "$out"
+out=$(sh "$ROOT/scripts/hyperios-launch" --help 2>&1); rc=$?
+check_eq "launcher --help" "0" "$rc"
+
+# 12. Runtime directory install into a separate stage, then runtime check passes and
+#     the launcher prints the iKernel command only after the image root exists.
+RT_SRC="$TMP/runtime-dir-src"
+make_runtime_pkg "$RT_SRC" "test-dir-1"
+RT_STAGE="$TMP/stage-runtime"
+out=$(HYPERIOS_STAGE="$RT_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$CTL" install-runtime "$RT_SRC" 2>&1); rc=$?
+check_eq "install-runtime dir succeeds" "0" "$rc"
+check_contains "install-runtime dir reports installed" "runtime=installed" "$out"
+check_contains "install-runtime dir reports version" "runtime_version=test-dir-1" "$out"
+check_eq "launcher installed executable" "yes" "$(if [ -x "$RT_STAGE/bin/hyperios-launch" ]; then echo yes; else echo no; fi)"
+check_eq "ikernel installed executable" "yes" "$(if [ -x "$RT_STAGE/runtime/bin/ikernel" ]; then echo yes; else echo no; fi)"
+check_eq "ikernel config created" "yes" "$(if [ -f "$RT_STAGE/config/ikernel.conf" ]; then echo yes; else echo no; fi)"
+out=$(HYPERIOS_STAGE="$RT_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$CTL" check 2>&1); rc=$?
+check_contains "check sees installed runtime" "check runtime=pass" "$out"
+check_contains "check still needs image root" "check image=fail" "$out"
+out=$(HYPERIOS_STAGE="$RT_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$RT_STAGE/bin/hyperios-launch" --stage "$RT_STAGE" --print 2>&1); rc=$?
+check_eq "launcher refuses without image root" "2" "$rc"
+check_contains "launcher explains missing image root" "iOS image root missing" "$out"
+mkdir -p "$RT_STAGE/image/root"
+printf '{}\n' > "$RT_STAGE/image/manifest.json"
+out=$(HYPERIOS_STAGE="$RT_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$RT_STAGE/bin/hyperios-launch" --stage "$RT_STAGE" --print 2>&1); rc=$?
+check_eq "launcher --print succeeds with image root" "0" "$rc"
+check_contains "launcher command has ikernel" "runtime/bin/ikernel" "$out"
+check_contains "launcher command has root flag" "--root" "$out"
+check_contains "launcher command has stage root" "$RT_STAGE/image/root" "$out"
+check_contains "launcher command has display flag" "--phone-display" "$out"
+check_contains "launcher command has display" "1200x2670@3" "$out"
+check_contains "launcher command has launchd" "/sbin/launchd" "$out"
+out=$(HYPERIOS_STAGE="$RT_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$CTL" check 2>&1); rc=$?
+check_contains "check runtime passes after image prep" "check runtime=pass" "$out"
+check_contains "check image passes after image prep" "check image=pass" "$out"
+
+# 13. Runtime package validation: bad hash is refused and leaves no runtime installed.
+RT_BAD="$TMP/runtime-bad"
+make_runtime_pkg "$RT_BAD" "test-bad-1"
+sed -i 's/^sha256=.*/sha256=0000000000000000000000000000000000000000000000000000000000000000/' "$RT_BAD/runtime.manifest"
+BAD_STAGE="$TMP/stage-runtime-bad"
+out=$(HYPERIOS_STAGE="$BAD_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$CTL" install-runtime "$RT_BAD" 2>&1); rc=$?
+check_eq "bad hash runtime refused" "2" "$rc"
+check_contains "bad hash names mismatch" "sha256 mismatch" "$out"
+check_eq "bad hash leaves no ikernel" "absent" "$(if [ -e "$BAD_STAGE/runtime/bin/ikernel" ]; then echo present; else echo absent; fi)"
+
+# 14. Valid gzip tar package installs; symlink and traversal archives are refused.
+RT_OK="$TMP/runtime-ok"
+make_runtime_pkg "$RT_OK" "test-tar-1"
+( cd "$RT_OK" && tar -czf "$TMP/runtime-ok.tgz" runtime.manifest LICENSE.ikernel bin )
+TAR_STAGE="$TMP/stage-runtime-tar"
+out=$(HYPERIOS_STAGE="$TAR_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$CTL" install-runtime "$TMP/runtime-ok.tgz" 2>&1); rc=$?
+check_eq "install-runtime tar succeeds" "0" "$rc"
+check_contains "tar runtime reports version" "runtime_version=test-tar-1" "$out"
+check_eq "tar runtime file installed" "yes" "$(if [ -x "$TAR_STAGE/runtime/bin/ikernel" ]; then echo yes; else echo no; fi)"
+
+mkdir -p "$TMP/symlink-src"
+ln -s /etc/passwd "$TMP/symlink-src/runtime.manifest"
+tar -czf "$TMP/runtime-symlink.tgz" -C "$TMP/symlink-src" runtime.manifest
+out=$(HYPERIOS_STAGE="$TMP/stage-runtime-symlink" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$CTL" install-runtime "$TMP/runtime-symlink.tgz" 2>&1); rc=$?
+check_eq "symlink archive refused" "2" "$rc"
+check_contains "symlink archive names non-regular entry" "non-regular entries" "$out"
+
+mkdir -p "$TMP/traversal-src/sub"
+printf 'escape\n' > "$TMP/traversal-src/escape.txt"
+tar -czPf "$TMP/runtime-traversal.tgz" -C "$TMP/traversal-src/sub" ../escape.txt
+out=$(HYPERIOS_STAGE="$TMP/stage-runtime-traversal" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$CTL" install-runtime "$TMP/runtime-traversal.tgz" 2>&1); rc=$?
+check_eq "traversal archive refused" "2" "$rc"
+check_contains "traversal archive explains escape" "escapes or is absolute" "$out"
+
+# 15. Policy lint passes on the tree.
 out=$(sh "$ROOT/scripts/check-policy.sh" 2>&1); rc=$?
 check_eq "policy lint passes" "0" "$rc"
 

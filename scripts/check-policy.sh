@@ -12,7 +12,7 @@ status=0
 
 # Shell tooling (excluding this linter and docs/tests that only name paths).
 FILES=""
-for f in scripts/*.sh; do
+for f in scripts/*.sh scripts/hyperios-launch; do
   [ "$f" = "scripts/check-policy.sh" ] && continue
   [ -f "$f" ] && FILES="$FILES $f"
 done

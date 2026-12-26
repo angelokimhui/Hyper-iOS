@@ -1,0 +1,151 @@
+name: ikernel-runtime
+
+# Manual-only: builds iDroid's iKernel (GPL-3.0-or-later) for arm64 Android with NDK 29,
+# packages it as a Hyper iOS stage runtime (.tar.gz), and optionally publishes it as a
+# prerelease tagged runtime-ikernel-<ref>. Not triggered by pushes, PRs or tags.
+#
+# The resulting tarball contains only our manifest/SOURCE notes and the stripped iKernel
+# binary plus its upstream LICENSE; it never contains Apple firmware.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'iDroid tag or branch to build (for example v0.12.0)'
+        required: true
+        default: 'v0.12.0'
+        type: string
+      publish:
+        description: 'Publish or update the runtime-ikernel-<ref> GitHub prerelease'
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  ikernel:
+    name: Build iDroid iKernel runtime package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      NDK_VERSION: 29.0.14206865
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install NDK 29 and build tools
+        run: |
+          set -eu
+          : "${ANDROID_HOME:?ANDROID_HOME is not set on this runner}"
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          NDK="$ANDROID_HOME/ndk/$NDK_VERSION"
+          if [ ! -d "$NDK" ]; then
+            yes | "$SDKMANAGER" "ndk;$NDK_VERSION" >/dev/null
+          fi
+          test -d "$NDK"
+          echo "ANDROID_NDK=$NDK" >> "$GITHUB_ENV"
+          if ! command -v cmake >/dev/null 2>&1; then
+            sudo apt-get update -q
+            sudo apt-get install -y -q cmake
+          fi
+          if ! command -v ninja >/dev/null 2>&1; then
+            sudo apt-get update -q
+            sudo apt-get install -y -q ninja-build
+          fi
+          cmake --version | head -n 1
+          ninja --version
+
+      - name: Fetch pinned iDroid source
+        env:
+          IDROID_REF: ${{ inputs.ref }}
+        run: |
+          set -eu
+          case "$IDROID_REF" in
+            ''|*[!A-Za-z0-9._/-]*) echo "invalid iDroid ref: $IDROID_REF" >&2; exit 1 ;;
+          esac
+          rm -rf /tmp/idroid
+          git clone --depth 1 --branch "$IDROID_REF" https://github.com/tiann/iDroid.git /tmp/idroid
+          commit=$(git -C /tmp/idroid rev-parse HEAD)
+          echo "IDROID_COMMIT=$commit" >> "$GITHUB_ENV"
+          echo "iDroid ref=$IDROID_REF commit=$commit"
+
+      - name: Build ikernel (arm64 Android)
+        run: |
+          set -eu
+          cd /tmp/idroid
+          cmake -S . -B build/android -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-33
+          cmake --build build/android --target ikernel --parallel
+          file build/android/ikernel
+          cp build/android/ikernel /tmp/ikernel-unstripped
+          STRIP=$(echo "$ANDROID_NDK"/toolchains/llvm/prebuilt/*/bin/llvm-strip)
+          "$STRIP" --strip-unneeded build/android/ikernel || true
+          file build/android/ikernel
+          ls -lh /tmp/ikernel-unstripped build/android/ikernel
+
+      - name: Package stage runtime
+        env:
+          IDROID_REF: ${{ inputs.ref }}
+        run: |
+          set -eu
+          SAFE_REF=$(printf '%s' "$IDROID_REF" | sed 's/[^A-Za-z0-9._-]/_/g')
+          echo "SAFE_REF=$SAFE_REF" >> "$GITHUB_ENV"
+          PKG=/tmp/hyper-ios-ikernel
+          rm -rf "$PKG" dist
+          mkdir -p "$PKG/bin" dist
+          cp /tmp/idroid/build/android/ikernel "$PKG/bin/ikernel"
+          cp /tmp/idroid/LICENSE "$PKG/LICENSE.ikernel"
+          sha=$(sha256sum "$PKG/bin/ikernel" | awk '{print $1}')
+          cat > "$PKG/SOURCE.txt" <<EOF
+          iDroid iKernel (GPL-3.0-or-later), built for Hyper iOS from upstream source.
+          Repository: https://github.com/tiann/iDroid
+          Ref: $IDROID_REF
+          Commit: $IDROID_COMMIT
+          License: GPL-3.0-or-later; see LICENSE.ikernel and the upstream source at the commit above.
+          Build: Android NDK $NDK_VERSION, arm64-v8a, android-33, RelWithDebInfo, stripped with llvm-strip.
+          This package contains no Apple, Xiaomi or Qualcomm firmware or binaries other than iDroid's iKernel.
+          EOF
+          cat > "$PKG/runtime.manifest" <<EOF
+          runtime_format=1
+          name=ikernel
+          version=$IDROID_REF
+          source_repo=https://github.com/tiann/iDroid
+          source_ref=$IDROID_REF
+          source_commit=$IDROID_COMMIT
+          arch=arm64
+          sha256=$sha
+          license=GPL-3.0-or-later
+          EOF
+          tar -czf "dist/hyper-ios-ikernel-${SAFE_REF}.tar.gz" -C "$PKG" \
+            runtime.manifest SOURCE.txt LICENSE.ikernel bin/ikernel
+          (cd dist && sha256sum "hyper-ios-ikernel-${SAFE_REF}.tar.gz" > "hyper-ios-ikernel-${SAFE_REF}.tar.gz.sha256")
+          ls -lh dist
+          cat "dist/hyper-ios-ikernel-${SAFE_REF}.tar.gz.sha256"
+
+      - name: Upload runtime artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: hyper-ios-ikernel-runtime
+          path: dist/*
+          if-no-files-found: error
+
+      - name: Publish runtime prerelease
+        if: inputs.publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IDROID_REF: ${{ inputs.ref }}
+        run: |
+          set -eu
+          TAG="runtime-ikernel-${SAFE_REF}"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" dist/* \
+              --target "$GITHUB_SHA" \
+              --title "iDroid iKernel runtime $IDROID_REF (Hyper iOS stage package)" \
+              --prerelease \
+              --notes "Manual Hyper iOS runtime build of iDroid's iKernel ($IDROID_REF, commit $IDROID_COMMIT, GPL-3.0-or-later). Source: https://github.com/tiann/iDroid/tree/$IDROID_COMMIT . Import the .tar.gz in Hyper iOS (Initialize stage → Import runtime) or with \`scripts/install-runtime.sh\`. Contains no Apple firmware; prepare the iOS root separately." \
+              --repo "$GITHUB_REPOSITORY"
+          fi

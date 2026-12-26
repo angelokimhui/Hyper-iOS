@@ -21,6 +21,7 @@ Hyper iOS is an independent MIT project. It borrows ideas, measurements and inte
 - OneiOS's Galaxy S25 record uses **Adreno 830 v2**, KGSL, Turnip + `metal2vulkan`, 15 pwrlevels, and 2D fallback when `/dev/udmabuf` is missing. Xiaomi 15 has `/dev/udmabuf` present (64 MiB/1024), so the accelerated path is at least probeable later.
 - OneiOS's profile manifest names `iPhone18,2` for iOS 27.x; iDroid v0.12.0 defaults to iOS 27.2.1 on iPhone 14. Hyper iOS does not pin a guest target yet; choose one that matches the staged iKernel runtime.
 - Hyper iOS has **no XNU, hosted XNU or Gunyah/KVM engine path**. iKernel in userspace is the runtime plan; `/dev/gunyah` presence on the phone is only a measured probe fact.
+- `.github/workflows/ikernel.yml` builds iDroid's `kernel/` (`ikernel`) from the upstream tag `v0.12.0` at commit `84de598348e94b9dc246fa59b4b42888b4da8d51` on manual dispatch. The resulting binary is GPL-3.0-or-later and is packaged with `LICENSE.ikernel` and `SOURCE.txt`; no iDroid source is vendored in this repository. Upstream iDroid's app, firmware-preparation tools (`fwprep`) and hostlink relays are not yet integrated.
 
 ## No code copied
 

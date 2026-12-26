@@ -36,8 +36,11 @@ Read [docs/architecture.md](docs/architecture.md), [docs/hardware-handoff.md](do
 | --- | --- |
 | Read-only device probe | [`scripts/probe-device.sh`](scripts/probe-device.sh); live output saved in [`device/xiaomi-15-dada/probe.txt`](device/xiaomi-15-dada/probe.txt) |
 | Hand-written device baseline | [`profiles/host-xiaomi-15-dada.toml`](profiles/host-xiaomi-15-dada.toml), [`device/xiaomi-15-dada/facts.json`](device/xiaomi-15-dada/facts.json) |
-| Stage-only preflight gate | [`scripts/hyperios-ctl.sh`](scripts/hyperios-ctl.sh) `check`, refuses switch until runtime + image + root + device pass |
-| Safety tests and policy lint | [`tests/test-safety.sh`](tests/test-safety.sh) (41 offline checks) + [`scripts/check-policy.sh`](scripts/check-policy.sh) |
+| Stage-only preflight gate | [`scripts/hyperios-ctl.sh`](scripts/hyperios-ctl.sh) `check` requires root, Xiaomi 15 identity, `bin/hyperios-launch`, `runtime/bin/ikernel`, `runtime/runtime.manifest`, `image/manifest.json` and `image/root`; `switch` refuses until all pass |
+| iKernel runtime import | [`scripts/install-runtime.sh`](scripts/install-runtime.sh) validates an iDroid iKernel `.tar.gz` (manifest + sha256 + safe archive entries) and installs it into the stage |
+| iKernel launcher | [`scripts/hyperios-launch`](scripts/hyperios-launch) reads `config/ikernel.conf`, writes `logs/session.pid`, runs `runtime/bin/ikernel --root image/root … /sbin/launchd` and logs to `logs/ikernel.log` |
+| Runtime package workflow | [`.github/workflows/ikernel.yml`](.github/workflows/ikernel.yml) (manual-only) builds iDroid's iKernel with NDK 29 and publishes a `runtime-ikernel-<ref>` prerelease |
+| Safety tests and policy lint | [`tests/test-safety.sh`](tests/test-safety.sh) (73 offline checks) + [`scripts/check-policy.sh`](scripts/check-policy.sh) |
 | Hyper iOS Android app | Java, zero external dependencies; built by GitHub Actions; signed with a public update-stable keystore |
 | CI + release workflows | [`.github/workflows/ci.yml`](.github/workflows/ci.yml), [`.github/workflows/release.yml`](.github/workflows/release.yml) |
 
@@ -45,9 +48,10 @@ CI is path-filtered to save runner minutes: docs-only commits start no run, prof
 
 ### Not yet done (be honest)
 
-- **iOS runtime staging:** `hyperios-launch`, the iKernel binaries, their libraries and config are not in this repo or its releases.
-- **iOS image:** no Apple firmware is downloaded or built yet; no IPSW, cryptex, kernelcache or dSYM is in this repository.
-- **First boot:** SpringBoard, Metal, Wi-Fi/BT/radio bridges and the return chord have **not** been validated on the Xiaomi 15.
+- **iOS image root:** no Apple firmware is downloaded or built yet; no IPSW, cryptex, kernelcache, dSYM or `image/root` is in this repository. Preparing `image/root` from an IPSW with iDroid's firmware tooling is the next milestone.
+- **Hostlink bridges:** iDroid's iKernel talks to host processes over panel/audio/battery/Wi-Fi/Bluetooth sockets; the Android app does not yet host those relays. A staged iKernel can start and log, but a visible Home Screen is not expected without them.
+- **First boot:** SpringBoard, Metal, Wi-Fi/BT/radio bridges and the volume-chord return have **not** been validated on the Xiaomi 15.
+- **In-app launch:** the app's **Switch to iOS** remains a preflight gate; launching iKernel in the background needs an Android foreground session service. Until then, launch from Termux with `HYPERIOS_ENABLE_SWITCH=1`.
 - **Other engines:** XNU, hosted XNU and Gunyah/VM paths are intentionally **out of scope**. The runtime target is iKernel only. Hardware nodes such as `/dev/gunyah` are recorded by the probe as facts but are not used.
 
 ---
@@ -95,10 +99,11 @@ All values below were read live on 2026-12-26 through the read-only probe; the f
 ```
 
 1. **Probe** — `scripts/probe-device.sh` reads only allowlisted props and named `/proc`/`/sys` files. No writes.
-2. **Stage** — `scripts/hyperios-ctl.sh stage` creates only six directories under `/data/local/tmp/hyperios`. A future runtime package lands in `bin/` and `runtime/`; the image set lands in `image/` with `manifest.json`. Apple files are fetched on-device by the user, never committed.
-3. **Preflight** — `scripts/hyperios-ctl.sh check` verifies Xiaomi 15 identity, root, stage, launcher, image manifest, memory and free space. It prints `verdict=ready` only when everything is present; otherwise it exits `3` and changes nothing.
-4. **Switch** — `scripts/hyperios-ctl.sh switch` re-runs the gate, requires `HYPERIOS_ENABLE_SWITCH=1`, then `exec`s `$STAGE/bin/hyperios-launch --stage "$STAGE"`, which will start iKernel. No launcher is shipped yet, so today this always refuses safely.
-5. **Return** — the app/runtime must never grab side keys. `scripts/hyperios-ctl.sh return` sends `SIGTERM` only to a PID recorded in `$STAGE/logs/session.pid` whose `/proc/<pid>/cmdline` mentions `hyperios` or `ikernel`; the runtime is responsible for restoring HyperOS display/input.
+2. **Stage** — `scripts/hyperios-ctl.sh stage` creates only six directories under `/data/local/tmp/hyperios`. In the app, **Initialize stage** runs this after a confirmation dialog.
+3. **Import iKernel** — download the `runtime-ikernel-<ref>` prerelease built by `.github/workflows/ikernel.yml`, then pick it in the app (**Import runtime**) or run `hyperios-ctl.sh install-runtime PKG`. It validates `runtime.manifest`, the iKernel sha256 and archive entry types before installing `runtime/bin/ikernel`, `runtime/runtime.manifest`, `bin/hyperios-launch` and a default `config/ikernel.conf`. Only the stage is written.
+4. **Preflight** — `scripts/hyperios-ctl.sh check` verifies Xiaomi 15 identity, root, stage, launcher, iKernel binary + manifest, image manifest + `image/root`, memory and free space. It prints `verdict=ready` only when everything is present; otherwise it exits `3` and changes nothing.
+5. **Switch** — `scripts/hyperios-ctl.sh switch` re-runs the gate, requires `HYPERIOS_ENABLE_SWITCH=1`, then `exec`s `$STAGE/bin/hyperios-launch --stage "$STAGE"`. The launcher reads `config/ikernel.conf`, starts `runtime/bin/ikernel --root image/root … /sbin/launchd` as a child, records its PID in `logs/session.pid` and logs to `logs/ikernel.log`. Today the image root and hostlink relays are not staged, so the gate stays at `not-ready` unless you prepare them yourself.
+6. **Return** — the app/runtime must never grab side keys. `scripts/hyperios-ctl.sh return` (or the app's **Return to HyperOS** button) sends `SIGTERM` only to a PID recorded in `$STAGE/logs/session.pid` whose `/proc/<pid>/cmdline` mentions `hyperios` or `ikernel`; the runtime is responsible for restoring HyperOS display/input.
 
 The full stage layout and launcher contract are in [docs/architecture.md](docs/architecture.md). The subsystem-by-subsystem bridge plan is in [docs/hardware-handoff.md](docs/hardware-handoff.md).
 
@@ -109,7 +114,7 @@ The full stage layout and launcher contract are in [docs/architecture.md](docs/a
 | Path | Contents |
 | --- | --- |
 | [`app/`](app) | Hyper iOS Android app (Java, no external libraries, public update-stable signing key) |
-| [`scripts/`](scripts) | `probe-device.sh`, `hyperios-ctl.sh`, `check-policy.sh` |
+| [`scripts/`](scripts) | `probe-device.sh`, `hyperios-ctl.sh`, `install-runtime.sh`, `hyperios-launch`, `check-policy.sh` |
 | [`tests/`](tests) | Offline safety contract tests (no phone/root/network needed) |
 | [`profiles/`](profiles) | Measured host profile for `xiaomi-15-dada` |
 | [`device/xiaomi-15-dada/`](device/xiaomi-15-dada) | Live probe output, structured facts and notes |
@@ -151,12 +156,32 @@ adb install -r app/app/build/outputs/apk/debug/app-debug.apk
 pm install -r app/app/build/outputs/apk/debug/app-debug.apk
 ```
 
-The app shows the measured device facts, the hardware bridge checklist, the locked-bootloader contract, a terminal, and two actions:
+The app shows the measured device facts, the runtime/session controls, the hardware bridge checklist, the locked-bootloader contract, a terminal, and these actions:
 
-- **Run read-only probe** — copies the canonical scripts from APK assets to app-private storage, runs `probe` through `su` if available (falling back to unrooted `sh`), saves the text under `files/reports/probe-latest.txt`, and shows it in the terminal.
-- **Check readiness / Switch to iOS** — runs `hyperios-ctl.sh check` through root and shows the gate output. Today the switch explains that the iKernel runtime is not staged; nothing is written or launched.
+- **Initialize stage** — confirms, then runs `hyperios-ctl.sh stage` + `check`; creates only the six stage directories under `/data/local/tmp/hyperios`.
+- **Import runtime** — opens Android's document picker, copies the selected iKernel `.tar.gz` into app-private storage, and runs `hyperios-ctl.sh install-runtime <path>` after confirmation, then re-checks readiness. The package is validated (manifest, sha256, safe entries) and only the stage is written.
+- **Return to HyperOS** — confirms, then runs `hyperios-ctl.sh return` (`SIGTERM` to a verified recorded iKernel PID, or a safe "idle" message).
+- **Run read-only probe** — copies canonical scripts from APK assets to app-private storage, runs `probe` through `su` if available (falling back to unrooted `sh`), saves the text under `files/reports/probe-latest.txt`, and shows it in the terminal.
+- **Check readiness / Switch to iOS** — runs `hyperios-ctl.sh check` through root and shows the gate output. The switch stays a gate in the app (no background session service yet); when ready, it tells you the Termux launch command.
 
-The app requests **no** permissions (no INTERNET, storage, reboot, install-packages or secure-settings access).
+The app requests **no** permissions (no INTERNET, storage, reboot, install-packages or secure-settings access). Document picking uses the system SAF picker, which grants a one-time read URI without a storage permission.
+
+### Build and import the iDroid iKernel runtime
+
+The runtime package is built from upstream iDroid source on demand — it is **not** committed to this repo:
+
+```sh
+# On GitHub: Actions → ikernel-runtime → Run workflow (ref: v0.12.0, publish: true)
+# It builds with NDK 29 and publishes a prerelease:
+#   https://github.com/angelokimhui/Hyper-iOS/releases/tag/runtime-ikernel-v0.12.0
+# Asset: hyper-ios-ikernel-v0.12.0.tar.gz (GPL-3.0 iKernel + LICENSE + SOURCE + runtime.manifest)
+
+# Or install from Termux after downloading the tarball:
+su -c 'sh scripts/hyperios-ctl.sh install-runtime /path/to/hyper-ios-ikernel-v0.12.0.tar.gz'
+su -c 'sh scripts/hyperios-ctl.sh check'
+```
+
+`runtime-ikernel-*` is a **prerelease**, separate from the app release. iDroid is GPL-3.0-or-later: the package carries `LICENSE.ikernel` and `SOURCE.txt` pointing at the exact upstream commit; no Apple firmware is included.
 
 ---
 
@@ -199,7 +224,7 @@ The policy lint cannot prove that an arbitrary future launcher binary is safe. *
 | [akshaynexus/OneiOS](https://github.com/akshaynexus/OneiOS) | `e4d40073cb95b2e7641466afaeca9a758407db11` (2026-12-25) | Primary integration reference: stage-only switch beside Android, iKernel engine wiring, hardware bridges, Oryon/Adreno 830 notes. No code copied yet. MIT. |
 | [akshaynexus/OneOS](https://github.com/akshaynexus/OneOS) (`oneios` branch) | `f3d30f2bef6003df2f63734d9ab93a54f2fa1140` | Reference for the OneOS-style iOS page layout (large title, cards, footer primary action, terminal/probe UX). Not bundled; Hyper iOS app is a lean original Java implementation. |
 | [fahadalijaved/OneOS](https://github.com/fahadalijaved/OneOS) & [WeWaffles/OneLineage](https://github.com/WeWaffles/OneLineage) | — | Concept ancestry: container hot-switch model and companion-app foundation. |
-| [tiann/iDroid](https://github.com/tiann/iDroid) | `v0.12.0` (`84de598348e94b9dc246fa59b4b42888b4da8d51`) | **Runtime engine source**: iKernel (native arm64 iOS processes + syscall shim) is the only target engine. GPL-3.0; rough reference now, no code copied yet. |
+| [tiann/iDroid](https://github.com/tiann/iDroid) | `v0.12.0` (`84de598348e94b9dc246fa59b4b42888b4da8d51`) | **Runtime engine source**: iKernel (native arm64 iOS processes + syscall shim) is the only target engine. Built on demand by `.github/workflows/ikernel.yml` (GPL-3.0-or-later runtime prerelease with license + source notice); no iDroid source is vendored in this repo. |
 | [superboyyy/hakios-arm64e-dada](https://github.com/superboyyy/hakios-arm64e-dada) | `f1ae906fcc43ba8f763663257724ba938fb820ab` | Hardware facts and bring-up clues for Xiaomi 15 (bare-metal, needs unlocked bootloader; not usable on this locked phone). |
 | [7Night-kqx/UniXNU-dada](https://github.com/7Night-kqx/UniXNU-dada) | `81981cdf679620bcd30457d1d518d3b93d753434` | Reading only: UEFI/UFS/board facts for `dada`; not usable under a locked bootloader. |
 | [UniXNU](https://github.com/UniXNU/UniXNU), [Droid-VM](https://github.com/Droid-VM), [metal2vulkan](https://github.com/steelbrain/metal2vulkan), [Mesa/Turnip](https://gitlab.freedesktop.org/mesa/mesa) | — | Upstream GPU/runtime foundations used by OneiOS and iDroid; no code copied into this repo. |
@@ -210,9 +235,9 @@ Full credits and license notes: [CREDITS.md](CREDITS.md). Upstream pin notes: [d
 
 ## Roadmap
 
-1. **Stage a reviewed iKernel runtime** (`bin/hyperios-launch`, `runtime/`, config) from iDroid's iKernel integrated through the OneiOS stage/switch pattern, then exercise `check` on the phone.
-2. **Bring up 2D display + touch** under iKernel with HyperOS still alive; verify first frame and the return hook on real hardware.
-3. **Enable `/dev/kgsl-3d0` + `/dev/udmabuf`** through Turnip + `metal2vulkan` on Adreno 830 v2 and record first flip/frame counters.
+1. **Prepare `image/root` + `image/manifest.json`** from an iOS IPSW using iDroid's `fwprep` (on-device, user-initiated; no Apple files in git) and make `check` pass end-to-end.
+2. **Host the hostlink relays** (panel/touch display, audio, battery, Wi-Fi, Bluetooth) on the Xiaomi 15 and add a foreground session service so the app can launch iKernel without being frozen.
+3. **Bring up 2D display + touch** under iKernel with HyperOS still alive; verify first frame and the return hook on real hardware; then enable `/dev/kgsl-3d0` + `/dev/udmabuf` through Turnip + `metal2vulkan` on Adreno 830 v2 and record first flip/frame counters.
 4. **Bridge Wi-Fi and Bluetooth** (AIDL `IWifi`/`IBluetoothHci`), then **radio/mobile data** (AIDL radio + QRTR/QMI; resolve `CONFIG_QRTR=n`), audio, camera, sensors, haptics and power.
 5. **Only then** discuss takeover and broader hardware; keep locked-bootloader users on the hosted, stage-only path.
 

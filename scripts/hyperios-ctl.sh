@@ -7,7 +7,7 @@
 
 set -u
 
-VERSION="0.1.0"
+VERSION="0.2.0"
 DEFAULT_STAGE="/data/local/tmp/hyperios"
 STAGE="${HYPERIOS_STAGE:-$DEFAULT_STAGE}"
 GETPROP="${HYPERIOS_GETPROP:-getprop}"
@@ -131,17 +131,18 @@ cmd_check() {
     _warns=$((_warns + 1))
   fi
 
-  if [ -x "$STAGE/bin/hyperios-launch" ] && [ -d "$STAGE/runtime" ]; then
-    say "check runtime=pass ($STAGE/bin/hyperios-launch)"
+  if [ -x "$STAGE/bin/hyperios-launch" ] && [ -x "$STAGE/runtime/bin/ikernel" ] && [ -f "$STAGE/runtime/runtime.manifest" ]; then
+    _rt_ver=$(sed -n 's/^version=//p' "$STAGE/runtime/runtime.manifest" 2>/dev/null | head -n 1)
+    say "check runtime=pass ($STAGE/runtime/bin/ikernel${_rt_ver:+ version $_rt_ver}; launcher $STAGE/bin/hyperios-launch)"
   else
-    say "check runtime=fail (missing $STAGE/bin/hyperios-launch + $STAGE/runtime)"
+    say "check runtime=fail (missing $STAGE/bin/hyperios-launch, $STAGE/runtime/bin/ikernel or runtime.manifest; import an iKernel package)"
     _fails=$((_fails + 1))
   fi
 
-  if [ -f "$STAGE/image/manifest.json" ]; then
-    say "check image=pass ($STAGE/image/manifest.json)"
+  if [ -f "$STAGE/image/manifest.json" ] && [ -d "$STAGE/image/root" ]; then
+    say "check image=pass ($STAGE/image/root + manifest.json)"
   else
-    say "check image=fail (missing $STAGE/image/manifest.json)"
+    say "check image=fail (missing $STAGE/image/manifest.json + $STAGE/image/root)"
     _fails=$((_fails + 1))
   fi
 
@@ -193,6 +194,11 @@ cmd_stage() {
 
 cmd_probe() {
   exec sh "$SCRIPT_DIR/probe-device.sh"
+}
+
+cmd_install_runtime() {
+  [ "$#" -eq 1 ] || refuse "install-runtime needs exactly one package file or directory"
+  exec sh "$SCRIPT_DIR/install-runtime.sh" "$1"
 }
 
 cmd_switch() {
@@ -253,6 +259,7 @@ usage: $0 <command>
   check                  Read-only preflight for Xiaomi 15 + stage + runtime + image
   probe                  Run the read-only device probe (prints to stdout)
   stage                  Create only $STAGE/{bin,runtime,config,image,logs,reports}
+  install-runtime PKG    Validate + install an iDroid iKernel package (.tar.gz or dir) into the stage
   switch                 Run preflight, then exec the staged iKernel launcher
   return                 SIGTERM the session pid recorded in $STAGE/logs/session.pid
   assert-safe-path PATH  Exit 0 only when PATH is inside the stage and safe
@@ -278,6 +285,7 @@ _main() {
     check) cmd_check ;;
     probe) cmd_probe ;;
     stage) cmd_stage ;;
+    install-runtime) cmd_install_runtime "$@" ;;
     switch) cmd_switch ;;
     return) cmd_return ;;
     assert-safe-path) cmd_assert_path "$@" ;;

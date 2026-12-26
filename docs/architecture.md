@@ -54,12 +54,12 @@ Hyper iOS keeps the **base idea of OneiOS** — run an iOS guest beside the runn
 
 | Path | Purpose | Present today? |
 | --- | --- | --- |
-| `bin/hyperios-launch` | Future executable entry point for the iKernel runtime | **No** — switch refuses until staged |
-| `runtime/` | iKernel runtime binaries/libraries (iDroid `ikernel`, bridge helpers, `metal2vulkan`/Turnip libs as needed) | **No** |
-| `config/` | Runtime config derived from `profiles/host-xiaomi-15-dada.toml` (e.g. `ikernel.conf`) | **No** |
-| `image/manifest.json` + `image/…` | User-prepared iOS image set; Apple files come from Apple at the user's request and stay out of git | **No** |
-| `logs/session.pid` | Written by the launcher while a session is active; read by `hyperios-ctl.sh return` | **No** |
-| `reports/` | Optional probe/check logs copied by the user or app | app uses private storage |
+| `bin/hyperios-launch` | Canonical launcher installed by `install-runtime.sh`; starts iKernel and records the session | **No** until a runtime is imported |
+| `runtime/` | iDroid iKernel package: `bin/ikernel`, `runtime.manifest`, optional `bin/ikernel-gpuhost`, `lib/`, `share/`, `LICENSE.ikernel`, `SOURCE.txt` | **No**; built on demand by `.github/workflows/ikernel.yml` |
+| `config/ikernel.conf` | Strict `KEY=VALUE` runtime config, generated once by `install-runtime.sh` | **No** until a runtime is imported |
+| `image/manifest.json` + `image/root/` | User-prepared iOS root from an IPSW (iDroid-style `root/` with System/Data volumes); Apple files stay out of git | **No** |
+| `logs/session.pid` + `logs/ikernel.log` | Written by the launcher while a session runs; `session.pid` is read by `return` | **No** |
+| `reports/` | Optional probe/check logs; the app uses private storage | optional |
 
 ### 3.1 `hyperios-ctl.sh check` (read-only)
 
@@ -67,18 +67,27 @@ Preflight passes only when all of these hold:
 
 1. Identity matches `24129PN74*` **and** device `dada` **and** SoC `SM8750`.
 2. `id -u` is `0` (temporary root is available now).
-3. `$STAGE/bin/hyperios-launch` is executable and `$STAGE/runtime` exists.
-4. `$STAGE/image/manifest.json` exists.
+3. `$STAGE/bin/hyperios-launch` is executable, `$STAGE/runtime/bin/ikernel` is executable, and `$STAGE/runtime/runtime.manifest` exists.
+4. `$STAGE/image/manifest.json` exists **and** `$STAGE/image/root` is a directory.
 
 Warnings (do not block): custom stage path, memory below 7,000,000 kB, less than 32 GiB free on `/data`. Informational: bootloader lock state, `/dev/udmabuf`, recorded session. It never creates directories or files and prints `verdict=ready` or `verdict=not-ready`.
 
-### 3.2 `hyperios-ctl.sh switch`
+### 3.2 `hyperios-ctl.sh switch` and `bin/hyperios-launch`
 
 1. Re-run `check`; if not ready → exit `3`, nothing runs.
 2. Require `HYPERIOS_ENABLE_SWITCH=1`; otherwise refuse (exit `4`).
-3. Validate `$STAGE/bin/hyperios-launch` is inside the stage, then `exec "$STAGE/bin/hyperios-launch" --stage "$STAGE"` (which starts iKernel).
+3. Validate `$STAGE/bin/hyperios-launch` is inside the stage, then `exec "$STAGE/bin/hyperios-launch" --stage "$STAGE"`.
 
-The runtime launcher is responsible for writing `$STAGE/logs/session.pid` and for **all** of the following:
+`hyperios-launch` (implemented in `scripts/hyperios-launch`, installed into the stage) then:
+
+- Validates the stage against the same allowlist (rejects `..`, symlinked stage, system/boot/device paths).
+- Requires `runtime/bin/ikernel`, `runtime/runtime.manifest`, `runtime.manifest`'s `name=ikernel`, and the guest root `image/root` (or a safe relative `root=` from `config/ikernel.conf`).
+- Reads `config/ikernel.conf` as a strict allowlist of `KEY=VALUE` lines (no `eval`, no whitespace in values, unknown keys refused).
+- Builds the iDroid command line with positional parameters and starts `runtime/bin/ikernel` as a child, logging stdout/stderr to `logs/ikernel.log`.
+- Writes the child iKernel PID to `logs/session.pid`, traps `TERM/INT/HUP` to send `SIGTERM` to the child, and removes the PID file on exit. `switch` waits in the foreground until iKernel exits.
+- Supports `--print` to print the validated command without running it (used by offline tests).
+
+The runtime launcher is responsible for **all** of the following:
 
 **MUST**
 
@@ -113,34 +122,44 @@ Hyper iOS is **OneOS-style handoff + iDroid iKernel**. There is no engine menu: 
 | Graphics | Metal → `reims-vgpu` + `metal2vulkan` → Turnip/Vulkan on `/dev/kgsl-3d0`, with `/dev/udmabuf`; 2D fallback for first bring-up |
 | Boot requirement | None beyond temporary root and a working userspace runtime; no hypervisor, no kernel module, no partition writes |
 | Why not XNU/Gunyah | `/dev/gunyah` is present on the phone but unused; XNU/hosted-XNU and VM engines add size, complexity and locked-bootloader risk without helping the iKernel target. They are dropped from the design. |
-| Licensing | iDroid is GPL-3.0. Any iKernel code or binaries eventually integrated must comply with its license and be reviewed; the current repo contains none. |
+| Runtime package | `.github/workflows/ikernel.yml` (manual dispatch) clones iDroid at the chosen ref (default `v0.12.0`), builds `ikernel` with NDK 29 (`arm64-v8a`, `android-33`), strips it, and packages `bin/ikernel`, `runtime.manifest`, `LICENSE.ikernel`, `SOURCE.txt` into `hyper-ios-ikernel-<ref>.tar.gz`. `install-runtime.sh` verifies `sha256` and archive safety before staging. |
+| Licensing | iDroid is **GPL-3.0-or-later**. The repo contains no iDroid source; the runtime prerelease distributes the binary with its upstream LICENSE and a `SOURCE.txt` pointing at the exact upstream commit. |
+| Hostlink gap | iDroid's iKernel draws/plays/bridges through host processes over sockets (`--panel-port`/`--panel-socket`, `--audio-socket`, `--battery-socket`, `--wifi-socket`, `--bluetooth-socket`, `--gpu`). The Android app does not host these relays yet. On the Xiaomi 15, DRM/KMS scanout and evdev input still need a relay/session service (or a future bridge layer) before a visible Home Screen is expected. |
+| Image root | iDroid expects a prepared iOS root (System volume + Data volume + IOKit registry) at `image/root`, typically made with `fwprep` from an Apple IPSW. Preparing that root on-device is the next milestone; no Apple files are shipped. |
 
-The runtime is an **integration point**, not implemented in this repo yet. See [runtime/README.md](../runtime/README.md).
+The runtime packaging, import and launcher are implemented in this repo; the iOS root and hostlink relays are not. See [runtime/README.md](../runtime/README.md).
 
-## 5. Candidate runtime configuration (to validate when staging)
+## 5. Runtime configuration (`config/ikernel.conf`)
 
-These keys are a bring-up target for the future `config/ikernel.conf`. They are **not** applied by anything yet and must be mapped to the actual iKernel runtime's supported options when it is staged.
+`install-runtime.sh` writes this stage-local config once (it is not overwritten on later runtime updates). The keys map directly to iDroid v0.12.0 `ikernel` options; unknown keys or values with whitespace are refused by `hyperios-launch`.
 
 ```ini
-# /data/local/tmp/hyperios/config/ikernel.conf (candidate)
-host-device=xiaomi-15-dada
-engine=ikernel
-session-mode=hosted
-hw-backend=treble
-gpu=auto
-panel-fallback=1200x2670@120
-width=1200
-height=2670
-scale=3
-hz=120
-ram=auto
-return-graceful-ms=4000
+# /data/local/tmp/hyperios/config/ikernel.conf
+phone_display=1200x2670@3
+panel=1200x2670@520
+refresh=120
+dynamic_island=activities
+touch_rotate=0
+home_cores=1
+root=image/root
+guest_program=/sbin/launchd
+# Optional hostlink bridges (uncomment when a relay is staged):
+# panel_port=27042
+# panel_socket=/data/local/tmp/hyperios/logs/panel.sock
+# audio_socket=/data/local/tmp/hyperios/logs/audio.sock
+# gpu=/data/local/tmp/hyperios/logs/gpu.sock
+# bluetooth_socket=/data/local/tmp/hyperios/logs/bt.sock
+# wifi_socket=/data/local/tmp/hyperios/logs/wifi.sock
+# battery_socket=/data/local/tmp/hyperios/logs/battery.sock
+# torch_socket=/data/local/tmp/hyperios/logs/torch.sock
 ```
 
-- `engine=ikernel` is fixed; unknown/unsupported keys must be rejected or ignored by the launcher, never silently mapped to another engine.
-- `scale=3` yields 400×890 points, close to a modern iPhone Pro panel, but this is an unverified candidate.
-- `gpu=auto` must prove `/dev/kgsl-3d0` + `/dev/udmabuf` with Turnip + `metal2vulkan`; 2D fallback is acceptable for first boot.
-- No `clocks-top=...`, thermal or memory overrides are inherited from Samsung profiles. Keep HyperOS thermal control intact.
+- `phone_display=1200x2670@3` requests 400×890 logical points at 3× (unverified candidate); `panel=1200x2670@520` passes the panel size/PPI.
+- `root` must stay a relative path inside the stage; absolute paths and `..` are refused.
+- `guest_program` defaults to `/sbin/launchd` (the iDroid boot entry); other guest programs can be set for tests.
+- `home_cores=1` passes `--home-cores`; MTE/thermal/RAM handling stays under HyperOS control. No Samsung clock or thermal overrides are inherited.
+- If `gpu` is set and `runtime/bin/ikernel-gpuhost` is executable, `--gpu <socket>` is added; otherwise it is left out.
+- Hostlink sockets are optional in this phase; iDroid waits for/uses relays when configured, and without them a session has no visible display or audio.
 
 ## 6. Hardware bridge model (planned)
 

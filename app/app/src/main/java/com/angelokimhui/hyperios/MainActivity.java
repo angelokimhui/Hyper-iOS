@@ -2,10 +2,12 @@ package com.angelokimhui.hyperios;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -24,6 +26,11 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -49,6 +56,8 @@ public class MainActivity extends Activity {
     private static final String FONT = "sans-serif";
     private static final String FONT_MEDIUM = "sans-serif-medium";
     private static final String FONT_MONO = "monospace";
+    private static final int REQUEST_RUNTIME = 4102;
+    private static final long MAX_RUNTIME_BYTES = 256L * 1024L * 1024L;
 
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -61,6 +70,9 @@ public class MainActivity extends Activity {
     private Button probeButton;
     private Button checkButton;
     private Button switchButton;
+    private Button stageButton;
+    private Button importButton;
+    private Button returnButton;
     private boolean busy;
 
     @Override
@@ -270,7 +282,7 @@ public class MainActivity extends Activity {
         footer.setBackgroundColor(COL_BG);
         footer.setPadding(dp(18), dp(8), dp(18), dp(12));
 
-        TextView footerCaption = textView("iKernel runtime not staged  ·  no system writes", 11f, COL_TEXT_3, FONT);
+        TextView footerCaption = textView("Stage-only  ·  no system writes  ·  locked bootloader safe", 11f, COL_TEXT_3, FONT);
         footerCaption.setGravity(Gravity.CENTER);
         footerCaption.setLayoutParams(lpMargins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 0, 0, 8));
         footer.addView(footerCaption);
@@ -310,6 +322,7 @@ public class MainActivity extends Activity {
         addHeader();
         addHero();
         addHandoffCard();
+        addRuntimeCard();
         addHardwareCard();
         addDeviceCard(facts);
         addSafetyCard();
@@ -327,7 +340,7 @@ public class MainActivity extends Activity {
         overline.setLetterSpacing(0.14f);
         overline.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         top.addView(overline);
-        top.addView(chip("v0.1.0", COL_BLUE));
+        top.addView(chip("v0.2.0", COL_BLUE));
         page.addView(top);
 
         TextView title = textView("Hyper iOS", 34f, COL_TEXT, FONT_MEDIUM);
@@ -395,6 +408,46 @@ public class MainActivity extends Activity {
         addRow(card, "Session mode", "iKernel in userspace · no Gunyah, no XNU kernel, no hypervisor", "No flash", COL_GREEN, false);
         addRow(card, "Way back", "Volume Up + Volume Down, with a SIGTERM return hook", "Planned", COL_BLUE, false);
         addRow(card, "Write scope", "Stage-only at /data/local/tmp/hyperios", "Policy", COL_GREEN, true);
+        page.addView(card);
+    }
+
+    private void addRuntimeCard() {
+        LinearLayout card = newCard();
+        addCardHeader(card, "Runtime & session", "iKernel", COL_IOS);
+        addRow(card, "Stage", "/data/local/tmp/hyperios — bin, runtime, config, image, logs, reports", "Stage only", COL_GREEN, false);
+        addRow(card, "iKernel runtime", "Import a Hyper iOS iKernel .tar.gz built from iDroid; verified by manifest + sha256", "Import", COL_BLUE, false);
+        addRow(card, "iOS image", "Expected at image/root + image/manifest.json; never bundled", "Pending", COL_AMBER, false);
+        addRow(card, "Way back", "SIGTERM to the recorded iKernel PID; side keys are never grabbed", "Safe", COL_BLUE, true);
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setLayoutParams(lpMargins(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 10, 0, 0));
+
+        stageButton = button("Initialize stage", 13f, Color.parseColor("#E6ECF7"),
+                rounded(Color.parseColor("#1B2030"), 14, Color.parseColor("#303952"), 1));
+        LinearLayout.LayoutParams stageLp = new LinearLayout.LayoutParams(0, dp(44), 1f);
+        stageLp.rightMargin = dp(5);
+        stageButton.setLayoutParams(stageLp);
+        stageButton.setOnClickListener(v -> confirmInitializeStage());
+        row.addView(stageButton);
+
+        GradientDrawable importBg = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                new int[]{Color.parseColor("#0A84FF"), Color.parseColor("#2E9BFF")});
+        importBg.setCornerRadius(dp(14));
+        importButton = button("Import runtime", 13f, Color.WHITE, importBg);
+        LinearLayout.LayoutParams importLp = new LinearLayout.LayoutParams(0, dp(44), 1f);
+        importLp.leftMargin = dp(5);
+        importButton.setLayoutParams(importLp);
+        importButton.setOnClickListener(v -> pickRuntimePackage());
+        row.addView(importButton);
+        card.addView(row);
+
+        returnButton = button("Return to HyperOS", 12.5f, COL_ORANGE,
+                rounded(Color.parseColor("#1D1813"), 14, Color.parseColor("#4B3825"), 1));
+        returnButton.setLayoutParams(lpMargins(ViewGroup.LayoutParams.MATCH_PARENT, dp(40), 0, 8, 0, 8));
+        returnButton.setOnClickListener(v -> confirmReturn());
+        card.addView(returnButton);
+
         page.addView(card);
     }
 
@@ -467,12 +520,12 @@ public class MainActivity extends Activity {
         terminalScroll.addView(terminal, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         card.addView(terminalScroll);
 
-        setTerminal("Hyper iOS 0.1.0\n"
+        setTerminal("Hyper iOS 0.2.0\n"
                 + "Xiaomi 15 · dada · SM8750\n"
                 + "Locked bootloader / temporary root\n\n"
                 + "Nothing is running yet.\n"
-                + "Tap \"Run read-only probe\" to inspect this phone, or\n"
-                + "\"Check readiness\" to test the stage gate.");
+                + "Initialize the stage, import an iKernel runtime, run the\n"
+                + "read-only probe, or check readiness for the switch gate.");
 
         LinearLayout buttons = new LinearLayout(this);
         buttons.setOrientation(LinearLayout.HORIZONTAL);
@@ -540,6 +593,20 @@ public class MainActivity extends Activity {
             switchButton.setEnabled(!nowBusy);
             switchButton.setAlpha(nowBusy ? 0.55f : 1f);
         }
+        if (stageButton != null) {
+            stageButton.setEnabled(!nowBusy);
+            stageButton.setAlpha(nowBusy ? 0.5f : 1f);
+            stageButton.setText(nowBusy && "stage".equals(action) ? "Initializing…" : "Initialize stage");
+        }
+        if (importButton != null) {
+            importButton.setEnabled(!nowBusy);
+            importButton.setAlpha(nowBusy ? 0.5f : 1f);
+            importButton.setText(nowBusy && "import".equals(action) ? "Importing…" : "Import runtime");
+        }
+        if (returnButton != null) {
+            returnButton.setEnabled(!nowBusy);
+            returnButton.setAlpha(nowBusy ? 0.5f : 1f);
+        }
     }
 
     private void toast(String message) {
@@ -581,6 +648,183 @@ public class MainActivity extends Activity {
         runCheck(true, false);
     }
 
+    // ------------------------------------------------------------------ stage / runtime / return
+
+    private void confirmInitializeStage() {
+        if (busy) {
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Initialize stage?")
+                .setMessage("Creates only these directories under /data/local/tmp/hyperios:\n\n"
+                        + "bin, runtime, config, image, logs, reports\n\n"
+                        + "No system, vendor, boot or block device is touched.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Initialize", (dialog, which) -> runInitializeStage())
+                .show();
+    }
+
+    private void runInitializeStage() {
+        setBusy(true, "stage");
+        setTerminal("$ sh hyperios-ctl.sh stage\n\nInitializing stage directories…");
+        io.execute(() -> {
+            RootShell.Result stageResult = ScriptStore.runScript(this, "stage", true, 20);
+            RootShell.Result checkResult = ScriptStore.runScript(this, "check", true, 25);
+            boolean ready = !checkResult.timedOut && checkResult.exitCode == 0
+                    && checkResult.output.contains("verdict=ready");
+            ui.post(() -> {
+                setBusy(false, "stage");
+                String combined = "$ sh hyperios-ctl.sh stage\n"
+                        + "(exit " + stageResult.exitCode + ", " + (stageResult.usedRoot ? "root" : "no root") + ")\n\n"
+                        + stageResult.output
+                        + "\n\n$ sh hyperios-ctl.sh check\n"
+                        + "(exit " + checkResult.exitCode + ", " + (checkResult.usedRoot ? "root" : "no root") + ")\n\n"
+                        + checkResult.output;
+                setTerminal(combined);
+                setStageBadge(ready);
+                showDialog(stageResult.exitCode == 0 ? "Stage initialized" : "Stage initialization failed",
+                        stageResult.output + "\n\n--- readiness ---\n" + checkResult.output);
+            });
+        });
+    }
+
+    private void pickRuntimePackage() {
+        if (busy) {
+            return;
+        }
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        try {
+            startActivityForResult(intent, REQUEST_RUNTIME);
+        } catch (Exception e) {
+            showDialog("No document picker", "No system document picker is available: " + e.getMessage());
+        }
+    }
+
+    private String runtimeDisplayName(Uri uri) {
+        String name = null;
+        try (android.database.Cursor cursor = getContentResolver().query(uri, null, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                int index = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME);
+                if (index >= 0) {
+                    name = cursor.getString(index);
+                }
+            }
+        } catch (Exception ignored) {
+            // Fall back to a generic label.
+        }
+        return name == null || name.trim().isEmpty() ? "selected package" : name;
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQUEST_RUNTIME || resultCode != RESULT_OK || data == null || data.getData() == null) {
+            return;
+        }
+        final Uri uri = data.getData();
+        final String name = runtimeDisplayName(uri);
+        new AlertDialog.Builder(this)
+                .setTitle("Import iKernel runtime?")
+                .setMessage("Package: " + name + "\n\n"
+                        + "Hyper iOS will copy the selected .tar.gz into app-private storage, verify "
+                        + "runtime.manifest and the iKernel sha256, then install it into "
+                        + "/data/local/tmp/hyperios/runtime and /data/local/tmp/hyperios/bin/hyperios-launch.\n\n"
+                        + "Only the stage folder is written. No system, boot or block device is touched.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Import", (dialog, which) -> runRuntimeImport(uri, name))
+                .show();
+    }
+
+    private void runRuntimeImport(Uri uri, String displayName) {
+        setBusy(true, "import");
+        setTerminal("Importing " + displayName + "…\n\nCopying selected package into app-private storage.");
+        final Uri importUri = uri;
+        io.execute(() -> {
+            File dest = ScriptStore.importFile(this);
+            String copyError = null;
+            try (InputStream in = getContentResolver().openInputStream(importUri);
+                 OutputStream out = new FileOutputStream(dest)) {
+                if (in == null) {
+                    throw new IOException("could not open the selected file");
+                }
+                byte[] buffer = new byte[16384];
+                long total = 0;
+                int read;
+                while ((read = in.read(buffer)) > 0) {
+                    total += read;
+                    if (total > MAX_RUNTIME_BYTES) {
+                        throw new IOException("package exceeds the 256 MiB safety limit");
+                    }
+                    out.write(buffer, 0, read);
+                }
+            } catch (Exception e) {
+                copyError = e.getMessage() == null ? e.toString() : e.getMessage();
+            }
+            if (copyError != null) {
+                //noinspection ResultOfMethodCallIgnored
+                dest.delete();
+                final String message = copyError;
+                ui.post(() -> {
+                    setBusy(false, "import");
+                    setTerminal("Import failed:\n\n" + message);
+                    showDialog("Import failed", message);
+                });
+                return;
+            }
+
+            RootShell.Result install = ScriptStore.runScript(
+                    this, "install-runtime " + ScriptStore.shellQuote(dest.getAbsolutePath()), true, 120);
+            //noinspection ResultOfMethodCallIgnored
+            dest.delete();
+            RootShell.Result check = ScriptStore.runScript(this, "check", true, 25);
+            boolean ready = !check.timedOut && check.exitCode == 0
+                    && check.output.contains("verdict=ready");
+            ui.post(() -> {
+                setBusy(false, "import");
+                String combined = "$ sh hyperios-ctl.sh install-runtime <package>\n"
+                        + "(exit " + install.exitCode + ", " + (install.usedRoot ? "root" : "no root") + ")\n\n"
+                        + install.output
+                        + "\n\n$ sh hyperios-ctl.sh check\n"
+                        + "(exit " + check.exitCode + ", " + (check.usedRoot ? "root" : "no root") + ")\n\n"
+                        + check.output;
+                setTerminal(combined);
+                setStageBadge(ready);
+                showDialog(install.exitCode == 0 ? "Runtime imported" : "Runtime import failed",
+                        install.output + "\n\n--- readiness ---\n" + check.output);
+            });
+        });
+    }
+
+    private void confirmReturn() {
+        if (busy) {
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Return to HyperOS?")
+                .setMessage("Sends SIGTERM only to the iKernel PID recorded in "
+                        + "/data/local/tmp/hyperios/logs/session.pid. If no session is active, nothing happens.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Return", (dialog, which) -> runReturn())
+                .show();
+    }
+
+    private void runReturn() {
+        setBusy(true, "return");
+        setTerminal("$ sh hyperios-ctl.sh return\n\nChecking the recorded session pid…");
+        io.execute(() -> {
+            RootShell.Result result = ScriptStore.runScript(this, "return", true, 15);
+            ui.post(() -> {
+                setBusy(false, "return");
+                String header = "$ sh hyperios-ctl.sh return\n"
+                        + "(exit " + result.exitCode + ", " + (result.usedRoot ? "root" : "no root") + ")\n\n";
+                setTerminal(header + result.output);
+                showDialog("Return to HyperOS", result.output);
+            });
+        });
+    }
+
     private void onSwitchTapped() {
         if (busy) {
             return;
@@ -610,13 +854,15 @@ public class MainActivity extends Activity {
                     if (ready) {
                         title = "Ready to switch";
                         body = result.output
-                                + "\n\nA staged iKernel runtime passed preflight. Launching it is the next milestone; "
-                                + "this build only validates the gate and never writes system partitions.";
+                                + "\n\nRuntime and image passed preflight. The app does not launch iKernel from "
+                                + "the background yet; from Termux run:\n\n"
+                                + "su -c 'HYPERIOS_ENABLE_SWITCH=1 sh scripts/hyperios-ctl.sh switch'\n\n"
+                                + "Nothing was changed and no system partition is written.";
                     } else {
                         title = "Not ready to switch";
                         body = result.output
-                                + "\n\nNothing was changed. Stage the iDroid iKernel runtime in /data/local/tmp/hyperios first "
-                                + "(see docs/architecture.md).";
+                                + "\n\nNothing was changed. Initialize the stage, import the iDroid iKernel runtime "
+                                + "and prepare image/root + image/manifest.json first (see docs/architecture.md).";
                     }
                 } else {
                     title = ready ? "Stage is ready" : "Readiness check";
