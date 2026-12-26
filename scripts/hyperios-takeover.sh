@@ -498,8 +498,9 @@ cmd_run() {
       _gmode=$(config_get phone_display "1170x2604@3")
       _gmode=${_gmode%@*}
       log "starting GPU host (system Vulkan, mode $_gmode, socket $_gpu, panel-link display)"
-      ( cd "$STAGE/logs/gpu-home" && export HOME="$STAGE/logs/gpu-home" TMPDIR="$STAGE/logs/gpu-home/tmp" &&
-        exec "$_ghost" --mode "$_gmode" "$_gpu" ) >> "$STAGE/logs/gpuhost.log" 2>&1 &
+      ( cd "$STAGE/logs/gpu-home" &&
+        exec env HOME="$STAGE/logs/gpu-home" TMPDIR="$STAGE/logs/gpu-home/tmp" \
+          "$_ghost" --mode "$_gmode" "$_gpu" ) >> "$STAGE/logs/gpuhost.log" 2>&1 &
       GPU_PID=$!
       _i=0
       _gpu_up=0
@@ -526,9 +527,10 @@ cmd_run() {
           "$STAGE"/*) rm -f "$_gpu" 2>/dev/null || true ;;
         esac
         log "starting GPU host (Turnip, mode $_gmode, socket $_gpu, panel-link display)"
-        ( cd "$STAGE/logs/gpu-home" && export HOME="$STAGE/logs/gpu-home" TMPDIR="$STAGE/logs/gpu-home/tmp" \
-            IDROID_VULKAN_DRIVER_NAME=libvulkan_freedreno.so &&
-          exec "$_ghost" --mode "$_gmode" --driver "$STAGE/gpu/lib" "$_gpu" ) >> "$STAGE/logs/gpuhost.log" 2>&1 &
+        ( cd "$STAGE/logs/gpu-home" &&
+          exec env HOME="$STAGE/logs/gpu-home" TMPDIR="$STAGE/logs/gpu-home/tmp" \
+            IDROID_VULKAN_DRIVER_NAME=libvulkan_freedreno.so \
+            "$_ghost" --mode "$_gmode" --driver "$STAGE/gpu/lib" "$_gpu" ) >> "$STAGE/logs/gpuhost.log" 2>&1 &
         GPU_PID=$!
         _i=0
         _gpu_up=0
