@@ -195,15 +195,15 @@ public class MainActivity extends Activity {
         }
         darkTheme = resolveDarkTheme(themeMode);
         applyPalette(darkTheme);
-        configureWindow();
         DeviceFacts facts = DeviceFacts.collect(this);
         setContentView(buildRoot(facts));
+        configureWindow();
 
         String last = ScriptStore.readReport(this, "probe-latest.txt");
         if (!last.isEmpty()) {
             setTerminal("$ sh hyperios-ctl.sh probe\n\n" + last);
         } else {
-            setTerminal("Hyper iOS 0.2.4\n"
+            setTerminal("Hyper iOS 0.2.5\n"
                     + "Xiaomi 15 · dada · SM8750\n"
                     + "Locked bootloader / temporary root\n\n"
                     + "Nothing is running yet.\n"
@@ -312,9 +312,13 @@ public class MainActivity extends Activity {
             window.setNavigationBarContrastEnforced(false);
         }
         window.setBackgroundDrawable(new ColorDrawable(COL_BG));
+        View decor = window.getDecorView();
+        if (decor == null) {
+            return;
+        }
         if (Build.VERSION.SDK_INT >= 30) {
             window.setDecorFitsSystemWindows(false);
-            WindowInsetsController controller = window.getInsetsController();
+            WindowInsetsController controller = decor.getWindowInsetsController();
             if (controller != null) {
                 int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
                         | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
@@ -329,7 +333,7 @@ public class MainActivity extends Activity {
                 flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
             }
             //noinspection deprecation
-            window.getDecorView().setSystemUiVisibility(flags);
+            decor.setSystemUiVisibility(flags);
         }
         window.setStatusBarColor(Color.TRANSPARENT);
         window.setNavigationBarColor(COL_BG);
@@ -767,7 +771,7 @@ public class MainActivity extends Activity {
     }
 
     private void buildIosPage(DeviceFacts f) {
-        addTabHeader(iosPage, "HYPER iOS  ·  DADA", "v0.2.4", COL_PRIMARY,
+        addTabHeader(iosPage, "HYPER iOS  ·  DADA", "v0.2.5", COL_PRIMARY,
                 "Hyper iOS", "OneOS-style handoff · iDroid iKernel");
 
         // Expressive hero: compact, tonal gradient, small artwork beside the title.
@@ -979,7 +983,7 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         card.addView(terminalScroll);
 
-        setTerminal("Hyper iOS 0.2.4\n"
+        setTerminal("Hyper iOS 0.2.5\n"
                 + "Xiaomi 15 · dada · SM8750\n"
                 + "Locked bootloader / temporary root\n\n"
                 + "Nothing is running yet.\n"

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.5 — 2026-12-26
+
+### Fixed
+
+- **Startup crash on v0.2.4 (Android 17):** `window.getInsetsController()` was called before the decor view existed, throwing `NullPointerException` in `configureWindow`. Window configuration now runs after `setContentView` and uses `decor.getWindowInsetsController()` with a null guard. App version 0.2.5 (versionCode 7).
+
 ## 0.2.4 — 2026-12-26
 
 ### Added
