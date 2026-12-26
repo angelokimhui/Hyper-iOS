@@ -1803,8 +1803,9 @@ static int kms_test_only_check(Kms* k) {
 // ---------------------------------------------------------------------------
 // Panel link protocol
 // ---------------------------------------------------------------------------
-#define PL_MAGIC_FRAME 0x42464449u  // IDFB
-#define PL_MAGIC_RAW 0x46504449u    // IDPF: ask patched iKernel for raw BGRA8 frames
+#define PL_MAGIC_FRAME 0x42464449u      // IDFB: packed rows
+#define PL_MAGIC_RAW 0x46504449u        // IDPF: ask patched iKernel for raw BGRA8 frames
+#define PL_MAGIC_RAW_FRAME 0x52464449u  // IDFR: raw BGRA8 rows padded to fb pitch
 #define PL_MAGIC_POWER 0x57504449u  // IDPW
 #define PL_MAGIC_TIME 0x4D544449u   // IDTM
 #define PL_MAGIC_TOUCH 0x43544449u  // IDTC
@@ -2646,13 +2647,16 @@ static int run_relay(const char* stage, int port, int connect_timeout_ms) {
     memset(raw_req, 0, sizeof raw_req);
     wr32(raw_req, PL_MAGIC_RAW);
     wr32(raw_req + 4, 1);
+    // w[1] is the dumb-buffer pitch: patched iKernel pads rows to it and sends
+    // IDFR frames, letting the relay receive straight into mmap with one read.
+    wr32(raw_req + 8, kms.fb[0].pitch);
     if (!write_all(sock, raw_req, sizeof raw_req)) {
       fprintf(stderr, "panel: fast panel: cannot request raw BGRA frames\n");
       close(sock);
       kms_close(&kms);
       return 12;
     }
-    fprintf(stderr, "panel: fast panel: raw BGRA opt-in sent\n");
+    fprintf(stderr, "panel: fast panel: raw BGRA opt-in sent (pitch=%u)\n", kms.fb[0].pitch);
   }
   signal(SIGPIPE, SIG_IGN);
   signal(SIGTERM, on_signal);
@@ -2688,15 +2692,21 @@ static int run_relay(const char* stage, int port, int connect_timeout_ms) {
     uint64_t t_head1 = mono_us();
     uint32_t magic = rd32(header);
     uint32_t a = rd32(header + 4), b = rd32(header + 8), c = rd32(header + 12);
-    if (magic == PL_MAGIC_FRAME) {
+    if (magic == PL_MAGIC_FRAME || magic == PL_MAGIC_RAW_FRAME) {
       acc_head_us += t_head1 - t_head0;
+      const int padded = magic == PL_MAGIC_RAW_FRAME;
       if (a == 0 || b == 0 || a > 8192 || b > 8192) {
         fprintf(stderr, "panel: invalid frame %ux%u\n", a, b);
         rc = 1;
         break;
       }
+      if (padded && !kms.fast_panel) {
+        fprintf(stderr, "panel: raw frame without fast panel mode\n");
+        rc = 1;
+        break;
+      }
       size_t size = (size_t)a * (size_t)b * 4u;
-      if (size > PL_MAX_FRAME_BYTES) {
+      if (!padded && size > PL_MAX_FRAME_BYTES) {
         fprintf(stderr, "panel: frame too large\n");
         rc = 1;
         break;
@@ -2735,7 +2745,26 @@ static int run_relay(const char* stage, int port, int connect_timeout_ms) {
         }
         KmsFb* fb = &kms.fb[idx];
         int same_geom = ((uint32_t)kms.fb_w == a && (uint32_t)kms.fb_h == b);
-        if (same_geom) {
+        if (padded) {
+          if (!same_geom) {
+            fprintf(stderr, "panel: raw frame geometry mismatch %ux%u vs %dx%d\n", a, b, kms.fb_w, kms.fb_h);
+            rc = 1;
+            break;
+          }
+          size_t psize = (size_t)fb->pitch * (size_t)b;
+          if (psize > PL_MAX_FRAME_BYTES) {
+            fprintf(stderr, "panel: padded raw frame too large\n");
+            rc = 1;
+            break;
+          }
+          fast_direct++;
+          uint64_t t_r0 = mono_us();
+          if (!read_full(sock, fb->map, psize)) {
+            fprintf(stderr, "panel: panel link closed mid-frame\n");
+            break;
+          }
+          acc_read_us += mono_us() - t_r0;
+        } else if (same_geom) {
           uint64_t t_r0 = mono_us();
           if (fb->pitch == (uint32_t)(a * 4u)) {
             fast_direct++;
