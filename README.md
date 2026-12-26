@@ -207,7 +207,7 @@ su -c 'sh scripts/hyperios-ctl.sh check'
 | GPU | `/dev/kgsl-3d0`, `/dev/udmabuf`, Adreno 830 v2 | Reims/Metal2Vulkan → system Vulkan or Turnip (`gpu-host`), frames via panel link | **Staged by runtime package and validated in takeover smoke** (GPU host + Metal bundle; stock `msm-adreno-tz`) |
 | Touch / keys | `Xiaomi_Touch_Input_0`, `gpio-keys`, power/resin | evdev; keys never grabbed | Node found |
 | Haptics | `qcom-hv-haptics` event6, AIDL `IVibrator` | force-feedback / vibrator bridge | Bridge pending |
-| Wi-Fi | `wlan0`, `cnss_pci`, AIDL `IWifi`/`ISupplicant` | Root takeover bridge (`IDWF`/`IDWS` via `iw` + `network-v4`/`network-dns` + `idroid-dns`) | **Ported** in runtime; device validation pending |
+| Wi-Fi | `wlan0`, `cnss_pci`, AIDL `IWifi`/`ISupplicant` | Root takeover bridge (`IDWF`/`IDWS` via `iw` + `network-v4`/`network-dns` + `idroid-dns`); `wpa_supplicant` paused to preserve association | **Ported and smoke-tested** in takeover (link/route/DNS kept up; guest en0 associated; cached AP scan table) |
 | Mobile data | `rmnet_data*`, AIDL radio slot1/2, `/dev/smd*`, `/dev/qrtr-tun` | Host network route + telephony snapshot → `IDCL` → `idroid-cellular` | **Ported** (status/data path); modem/QRTR device not opened |
 | Bluetooth | AIDL `IBluetoothHci`, `bt_power` | HCI AIDL transport, H4/quirks | Bridge pending |
 | Audio | `sun-mtp-snd-card`, `/dev/snd`, AIDL audio | `iDroidAudio` HAL + root AAudio bridge (`IDAU`/`IDVL`) | **Ported** speaker/volume; mic pending |
