@@ -21,6 +21,7 @@ def main() -> int:
     root = pathlib.Path(sys.argv[1])
     header = root / "kernel/hostlink.h"
     source = root / "kernel/hostlink.cpp"
+    iokit = root / "kernel/iokit.cpp"
 
     # Allow the panel link to pace at 120 Hz when the panel relay opts in.
     replace_once(
@@ -28,6 +29,63 @@ def main() -> int:
         "inline constexpr int kMaxFps = 60;",
         "inline constexpr int kMaxFps = 120;",
         "kMaxFps",
+    )
+
+    # Split front-buffer lock time into surface-hold vs GPU surface_lock wait.
+    replace_once(
+        iokit,
+        "bool front_lock(hostlink::Picture* out) {\n"
+        "  uint32_t id;\n"
+        "  {\n"
+        "    std::lock_guard<std::mutex> hold(g_front.lock);\n"
+        "    id = g_front.id;\n"
+        "    iosurface::Props lay;\n"
+        "    void* base = nullptr;\n"
+        "    if (!id) {\n"
+        "      if (g_front.retired) g_front.missed_scan = true;\n"
+        "      return false;\n"
+        "    }\n"
+        "    if (!iosurface::hold(id, &lay, &base)) return false;\n"
+        "    *out = g_front.picture;\n"
+        "  }\n"
+        "  t_front_read = id;\n"
+        "  // (Where the GPU works on the surface in place, its pixels are made current first.)\n"
+        "  iosurface::cpu_reads(id);\n"
+        "  return true;\n"
+        "}\n",
+        "extern \"C\" uint64_t g_hio_front_hold_us = 0;\n"
+        "extern \"C\" uint64_t g_hio_front_cpu_us = 0;\n"
+        "bool front_lock(hostlink::Picture* out) {\n"
+        "  auto us_between = [](const timespec& a, const timespec& b) -> uint64_t {\n"
+        "    const int64_t d = static_cast<int64_t>(b.tv_sec - a.tv_sec) * 1000000LL +\n"
+        "                      static_cast<int64_t>(b.tv_nsec - a.tv_nsec) / 1000LL;\n"
+        "    return d > 0 ? static_cast<uint64_t>(d) : 0;\n"
+        "  };\n"
+        "  timespec t0, t1, t2;\n"
+        "  clock_gettime(CLOCK_MONOTONIC, &t0);\n"
+        "  uint32_t id;\n"
+        "  {\n"
+        "    std::lock_guard<std::mutex> hold(g_front.lock);\n"
+        "    id = g_front.id;\n"
+        "    iosurface::Props lay;\n"
+        "    void* base = nullptr;\n"
+        "    if (!id) {\n"
+        "      if (g_front.retired) g_front.missed_scan = true;\n"
+        "      return false;\n"
+        "    }\n"
+        "    if (!iosurface::hold(id, &lay, &base)) return false;\n"
+        "    *out = g_front.picture;\n"
+        "  }\n"
+        "  clock_gettime(CLOCK_MONOTONIC, &t1);\n"
+        "  t_front_read = id;\n"
+        "  // (Where the GPU works on the surface in place, its pixels are made current first.)\n"
+        "  iosurface::cpu_reads(id);\n"
+        "  clock_gettime(CLOCK_MONOTONIC, &t2);\n"
+        "  g_hio_front_hold_us += us_between(t0, t1);\n"
+        "  g_hio_front_cpu_us += us_between(t1, t2);\n"
+        "  return true;\n"
+        "}\n",
+        "front_lock timing",
     )
 
     # New client -> host opt-in packet: raw BGRA8 rows, optionally padded to the
@@ -39,6 +97,25 @@ def main() -> int:
         "constexpr uint32_t kRawBgraMagic = 0x46504449;  // 'IDPF': raw BGRA8 frames, w[1]=row stride\n"
         "constexpr uint32_t kRawFrameMagic = 0x52464449;  // 'IDFR': raw BGRA8 rows padded to the stride\n",
         "raw magic",
+    )
+    replace_once(
+        source,
+        "namespace idroid::hostlink {\n",
+        "extern \"C\" {\n"
+        "extern uint64_t g_hio_front_hold_us;\n"
+        "extern uint64_t g_hio_front_cpu_us;\n"
+        "}\n"
+        "namespace idroid::hostlink {\n",
+        "front timing decl",
+    )
+    replace_once(
+        source,
+        "#include <cstring>\n"
+        "#include <mutex>\n",
+        "#include <condition_variable>\n"
+        "#include <cstring>\n"
+        "#include <mutex>\n",
+        "condition_variable include",
     )
     replace_once(
         source,
@@ -71,11 +148,14 @@ def main() -> int:
 // actually used (0: packed width*4 rows). w[1] of 'IDPF' may request a padded
 // row stride matching the relay's dumb-buffer pitch.
 uint64_t scan_raw(std::vector<uint8_t>* out, uint32_t* width, uint32_t* height,
-                  uint32_t want_stride, uint32_t* used_stride, uint32_t* lock_us, uint32_t* copy_us) {
+                  uint32_t want_stride, uint32_t* used_stride, uint32_t* lock_us, uint32_t* copy_us,
+                  uint32_t* hold_us, uint32_t* gpu_us) {
   auto lock = g_scanout_lock.load();
   auto unlock = g_scanout_unlock.load();
   Picture p;
   const uint64_t lock_t0 = now_us();
+  const uint64_t hold0 = g_hio_front_hold_us;
+  const uint64_t gpu0 = g_hio_front_cpu_us;
   if (!lock || !unlock || !lock(&p)) return 0;
   const uint64_t lock_t1 = now_us();
   if (p.rgba16f) {
@@ -132,6 +212,8 @@ uint64_t scan_raw(std::vector<uint8_t>* out, uint32_t* width, uint32_t* height,
   unlock();
   *lock_us = static_cast<uint32_t>(lock_t1 - lock_t0);
   *copy_us = static_cast<uint32_t>(copy_t1 - lock_t1);
+  *hold_us = static_cast<uint32_t>(g_hio_front_hold_us - hold0);
+  *gpu_us = static_cast<uint32_t>(g_hio_front_cpu_us - gpu0);
   static std::atomic<bool> logged{false};
   if (!logged.exchange(true)) {
     logf("panel link: raw frame %ux%u row=%zu src_stride=%u out_stride=%zu copy=%zu", pw, ph, row, src_stride,
@@ -149,6 +231,123 @@ uint64_t scan_raw(std::vector<uint8_t>* out, uint32_t* width, uint32_t* height,
         "// Warm backboardd's swapped-out pages when the panel reconnects after being away in the\n",
         scan_raw + "// Warm backboardd's swapped-out pages when the panel reconnects after being away in the\n",
         "scan_raw insertion",
+    )
+
+    frame_writer = r'''
+// A panel client's frame writer: scanning and socket transmission overlap, so the
+// GPU surface wait/copy for the next frame need not wait for the previous ~12 MB send.
+struct PanelFrameWriter {
+  struct Slot {
+    std::vector<uint8_t> data;
+    uint32_t header[4] = {};
+    bool busy = false;  // scanner filling or writer sending (under queue_mu)
+  };
+  int fd = -1;
+  Slot slots[2];
+  int ready[2] = {};
+  int ready_head = 0, ready_count = 0;
+  std::mutex queue_mu;
+  std::condition_variable queue_cv;
+  std::mutex send_mu;  // serializes whole packets with control messages
+  bool stop = false;
+  bool failed = false;
+  uint64_t stat_frames = 0, stat_send_us = 0, stat_start_us = 0;
+
+  int acquire(int* fail) {
+    std::unique_lock<std::mutex> hold(queue_mu);
+    queue_cv.wait(hold, [this] { return failed || !slots[0].busy || !slots[1].busy; });
+    if (failed) {
+      *fail = 1;
+      return -1;
+    }
+    int slot = !slots[0].busy ? 0 : 1;
+    slots[slot].busy = true;
+    *fail = 0;
+    return slot;
+  }
+  void release(int slot) {
+    {
+      std::lock_guard<std::mutex> hold(queue_mu);
+      slots[slot].busy = false;
+    }
+    queue_cv.notify_all();
+  }
+  void enqueue(int slot, const uint32_t header[4]) {
+    {
+      std::lock_guard<std::mutex> hold(queue_mu);
+      memcpy(slots[slot].header, header, sizeof slots[slot].header);
+      ready[(ready_head + ready_count) % 2] = slot;
+      ++ready_count;
+    }
+    queue_cv.notify_all();
+  }
+  void finish() {
+    {
+      std::lock_guard<std::mutex> hold(queue_mu);
+      stop = true;
+    }
+    queue_cv.notify_all();
+  }
+};
+
+void* panel_frame_writer_main(void* arg) {
+  pthread_setname_np(pthread_self(), "panel-frames");
+  PanelFrameWriter* w = static_cast<PanelFrameWriter*>(arg);
+  for (;;) {
+    int slot = -1;
+    uint32_t header[4] = {};
+    {
+      std::unique_lock<std::mutex> hold(w->queue_mu);
+      w->queue_cv.wait(hold, [w] { return w->stop || w->failed || w->ready_count > 0; });
+      if (w->failed || w->ready_count == 0) {
+        if (w->failed || w->stop) break;
+        continue;
+      }
+      slot = w->ready[w->ready_head];
+      w->ready_head = (w->ready_head + 1) % 2;
+      --w->ready_count;
+      memcpy(header, w->slots[slot].header, sizeof header);
+    }
+    const uint64_t t0 = now_us();
+    bool ok;
+    {
+      std::lock_guard<std::mutex> send(w->send_mu);
+      ok = write_all(w->fd, header, sizeof header) &&
+           write_all(w->fd, w->slots[slot].data.data(), w->slots[slot].data.size());
+    }
+    const uint64_t t1 = now_us();
+    {
+      std::lock_guard<std::mutex> hold(w->queue_mu);
+      if (!ok) w->failed = true;
+      w->slots[slot].busy = false;
+    }
+    w->queue_cv.notify_all();
+    if (!ok) break;
+    if (w->stat_start_us == 0) w->stat_start_us = t1;
+    w->stat_send_us += t1 - t0;
+    if (++w->stat_frames >= 120) {
+      const uint64_t elapsed = t1 > w->stat_start_us ? t1 - w->stat_start_us : 1;
+      logf("panel link writer: %llu frames %.1f fps send=%.2fms",
+           (unsigned long long)w->stat_frames,
+           1000000.0 * (double)w->stat_frames / (double)elapsed,
+           (double)w->stat_send_us / (1000.0 * (double)w->stat_frames));
+      w->stat_frames = w->stat_send_us = w->stat_start_us = 0;
+    }
+  }
+  return nullptr;
+}
+
+'''
+    replace_once(
+        source,
+        "// One client, on a thread of its own: it gets the picture as it is now, then every change of\n"
+        "// it. Each client's input goes to the one sink.\n"
+        "void* serve_client(void* arg) {\n",
+        frame_writer +
+        "// One client, on a thread of its own: it gets the picture as it is now, then every change of\n"
+        "// it. Each client's input goes to the one sink.\n"
+        "void* serve_client(void* arg) {\n",
+        "frame writer struct",
     )
 
     # Larger socket buffers and TCP_NODELAY on the panel link connection.
@@ -169,13 +368,41 @@ uint64_t scan_raw(std::vector<uint8_t>* out, uint32_t* width, uint32_t* height,
 
     replace_once(
         source,
+        "  pthread_t reader;\n"
+        "  const int err = create_host_thread(&reader, nullptr, touch_main, &client);\n",
+        "  PanelFrameWriter frames;\n"
+        "  frames.fd = fd;\n"
+        "  pthread_t writer;\n"
+        "  int werr = create_host_thread(&writer, nullptr, panel_frame_writer_main, &frames);\n"
+        "  if (werr != 0) {\n"
+        "    logf(\"ikernel: panel link: cannot start frame writer: errno %d\", werr);\n"
+        "    close(fd);\n"
+        "    return nullptr;\n"
+        "  }\n"
+        "  pthread_t reader;\n"
+        "  const int err = create_host_thread(&reader, nullptr, touch_main, &client);\n",
+        "writer thread start",
+    )
+    replace_once(
+        source,
+        "    logf(\"ikernel: panel link: cannot start input reader: errno %d\", err);\n"
+        "    close(fd);\n"
+        "    return nullptr;\n"
+        "  }\n"
+        "  std::vector<uint8_t> out;\n"
         "  uint64_t sent_hash = 0;\n"
         "  ScanPacer pacer;\n",
+        "    logf(\"ikernel: panel link: cannot start input reader: errno %d\", err);\n"
+        "    frames.finish();\n"
+        "    pthread_join(writer, nullptr);\n"
+        "    close(fd);\n"
+        "    return nullptr;\n"
+        "  }\n"
         "  uint64_t sent_hash = 0;\n"
-        "  uint64_t stat_frames = 0, stat_scan_us = 0, stat_send_us = 0, stat_start_us = 0;\n"
-        "  uint64_t stat_lock_us = 0, stat_copy_us = 0;\n"
+        "  uint64_t stat_frames = 0, stat_scan_us = 0, stat_start_us = 0;\n"
+        "  uint64_t stat_lock_us = 0, stat_copy_us = 0, stat_hold_us = 0, stat_gpu_us = 0;\n"
         "  ScanPacer pacer;\n",
-        "sender stats locals",
+        "writer cleanup + scanner stats",
     )
     replace_once(
         source,
@@ -199,6 +426,34 @@ uint64_t scan_raw(std::vector<uint8_t>* out, uint32_t* width, uint32_t* height,
     )
     replace_once(
         source,
+        "    if (hdr[0] && hdr[0] != kCursorImageMagic) {\n"
+        "      if (!write_all(fd, hdr, sizeof hdr)) break;\n"
+        "      if (hdr[0] == kColorMatrixMagic && !write_all(fd, color, sizeof color)) break;\n"
+        "      continue;\n"
+        "    }\n"
+        "    if (cursor_img) {\n"
+        "      if (!write_all(fd, hdr, sizeof hdr) ||\n"
+        "          (!cursor_copy.empty() && !write_all(fd, cursor_copy.data(), cursor_copy.size())))\n"
+        "        break;\n"
+        "      continue;\n"
+        "    }\n",
+        "    if (hdr[0] && hdr[0] != kCursorImageMagic) {\n"
+        "      std::lock_guard<std::mutex> send(frames.send_mu);\n"
+        "      if (!write_all(fd, hdr, sizeof hdr)) break;\n"
+        "      if (hdr[0] == kColorMatrixMagic && !write_all(fd, color, sizeof color)) break;\n"
+        "      continue;\n"
+        "    }\n"
+        "    if (cursor_img) {\n"
+        "      std::lock_guard<std::mutex> send(frames.send_mu);\n"
+        "      if (!write_all(fd, hdr, sizeof hdr) ||\n"
+        "          (!cursor_copy.empty() && !write_all(fd, cursor_copy.data(), cursor_copy.size())))\n"
+        "        break;\n"
+        "      continue;\n"
+        "    }\n",
+        "control send serialization",
+    )
+    replace_once(
+        source,
         "    pacer.note_scan(now_us(), scan_cap_fps);\n"
         "    uint32_t w = 0, h = 0;\n"
         "    uint64_t hash = scan(&out, &w, &h);\n"
@@ -209,40 +464,57 @@ uint64_t scan_raw(std::vector<uint8_t>* out, uint32_t* width, uint32_t* height,
         "    hdr[2] = h;\n"
         "    hdr[3] = seen;\n"
         "    if (!write_all(fd, hdr, sizeof hdr) || !write_all(fd, out.data(), out.size())) break;\n",
+        "    int slot_fail = 0;\n"
+        "    int slot = frames.acquire(&slot_fail);\n"
+        "    if (slot_fail) break;\n"
         "    pacer.note_scan(now_us(), scan_cap_fps);\n"
-        "    uint32_t w = 0, h = 0, out_stride = 0, lock_us = 0, copy_us = 0;\n"
+        "    uint32_t w = 0, h = 0, out_stride = 0, lock_us = 0, copy_us = 0, hold_us = 0, gpu_us = 0;\n"
         "    const uint64_t scan_t0 = now_us();\n"
-        "    uint64_t hash = raw_bgra ? scan_raw(&out, &w, &h, raw_stride, &out_stride, &lock_us, &copy_us)\n"
-        "                            : scan(&out, &w, &h);\n"
+        "    uint64_t hash = raw_bgra ? scan_raw(&frames.slots[slot].data, &w, &h, raw_stride, &out_stride,\n"
+        "                                        &lock_us, &copy_us, &hold_us, &gpu_us)\n"
+        "                            : scan(&frames.slots[slot].data, &w, &h);\n"
         "    const uint64_t scan_t1 = now_us();\n"
-        "    if (!hash || hash == sent_hash) continue;  // nothing to show, or the same picture again\n"
+        "    if (!hash || hash == sent_hash) {\n"
+        "      frames.release(slot);\n"
+        "      continue;  // nothing to show, or the same picture again\n"
+        "    }\n"
         "    sent_hash = hash;\n"
         "    hdr[0] = (raw_bgra && out_stride) ? kRawFrameMagic : kFrameMagic;\n"
         "    hdr[1] = w;\n"
         "    hdr[2] = h;\n"
         "    hdr[3] = seen;\n"
-        "    const uint64_t send_t0 = now_us();\n"
-        "    if (!write_all(fd, hdr, sizeof hdr) || !write_all(fd, out.data(), out.size())) break;\n"
-        "    const uint64_t send_t1 = now_us();\n"
-        "    if (stat_start_us == 0) stat_start_us = send_t1;\n"
+        "    frames.enqueue(slot, hdr);\n"
+        "    if (stat_start_us == 0) stat_start_us = scan_t1;\n"
         "    stat_scan_us += scan_t1 - scan_t0;\n"
-        "    stat_send_us += send_t1 - send_t0;\n"
         "    stat_lock_us += lock_us;\n"
         "    stat_copy_us += copy_us;\n"
+        "    stat_hold_us += hold_us;\n"
+        "    stat_gpu_us += gpu_us;\n"
         "    if (++stat_frames >= 120) {\n"
-        "      const uint64_t elapsed = send_t1 > stat_start_us ? send_t1 - stat_start_us : 1;\n"
-        "      logf(\"panel link: %llu frames %.1f fps scan=%.2fms lock=%.2fms copy=%.2fms send=%.2fms\",\n"
+        "      const uint64_t elapsed = scan_t1 > stat_start_us ? scan_t1 - stat_start_us : 1;\n"
+        "      logf(\"panel link: %llu frames %.1f fps scan=%.2fms lock=%.2fms hold=%.2fms gpu=%.2fms copy=%.2fms\",\n"
         "           (unsigned long long)stat_frames, 1000000.0 * (double)stat_frames / (double)elapsed,\n"
         "           (double)stat_scan_us / (1000.0 * (double)stat_frames),\n"
         "           (double)stat_lock_us / (1000.0 * (double)stat_frames),\n"
-        "           (double)stat_copy_us / (1000.0 * (double)stat_frames),\n"
-        "           (double)stat_send_us / (1000.0 * (double)stat_frames));\n"
-        "      stat_frames = stat_scan_us = stat_send_us = stat_lock_us = stat_copy_us = 0;\n"
+        "           (double)stat_hold_us / (1000.0 * (double)stat_frames),\n"
+        "           (double)stat_gpu_us / (1000.0 * (double)stat_frames),\n"
+        "           (double)stat_copy_us / (1000.0 * (double)stat_frames));\n"
+        "      stat_frames = stat_scan_us = stat_lock_us = stat_copy_us = stat_hold_us = stat_gpu_us = 0;\n"
         "      stat_start_us = 0;\n"
         "    }\n",
-        "padded raw send path + stats",
+        "async frame send path + lock stats",
     )
-    print("patched iDroid beta: kMaxFps=120, stride-padded raw BGRA8 panel link, fused scan, socket tuning")
+    replace_once(
+        source,
+        "  shutdown(fd, SHUT_RDWR);\n"
+        "  pthread_join(reader, nullptr);\n",
+        "  frames.finish();\n"
+        "  shutdown(fd, SHUT_RDWR);\n"
+        "  pthread_join(writer, nullptr);\n"
+        "  pthread_join(reader, nullptr);\n",
+        "writer join",
+    )
+    print("patched iDroid beta: kMaxFps=120, stride-padded raw BGRA8 async panel link, fused scan")
     return 0
 
 
