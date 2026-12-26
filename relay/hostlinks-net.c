@@ -591,8 +591,10 @@ static int send_wifi_scans(int fd, const struct ScanResult *scans, int count) {
 }
 
 static void trigger_scan(void) {
-  char *out = run_cmd("/system/bin/timeout 5 /system/bin/iw dev wlan0 scan >/dev/null 2>&1");
-  free(out);
+  /* Serve the cached BSS table instead of issuing an active nl80211 scan:
+   * with HyperOS's framework stopped, an active iw scan drops the live
+   * association and nothing reconnects it until return. get_wifi_state()
+   * refreshes the cached table (`iw dev wlan0 scan dump`) after this returns. */
 }
 
 int hostlinks_net_bridge(const char *image_dir, const char *wifi_socket) {
