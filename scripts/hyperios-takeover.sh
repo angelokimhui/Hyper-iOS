@@ -331,9 +331,9 @@ cmd_start() {
      tr '\0' ' ' < "/proc/$_ik/cmdline" 2>/dev/null | grep -qE 'hyperios|ikernel'; then
     refuse "an iKernel session is already running (pid $_ik); return to HyperOS first"
   fi
-  # RescueParty counts repeated system_server restarts/returns; a second takeover within its
-  # ~10 minute window can reboot into recovery's prompt-and-wipe screen. Require a 15 minute
-  # cooldown after the last takeover start/return unless explicitly overridden.
+  # Short automated switch/return cycles close together can make RescueParty boot recovery's
+  # prompt-and-wipe screen. Block only rapid back-to-back takeovers (3 minutes), not normal use.
+  _cooldown_s=180
   _cool_file="$STAGE/logs/takeover.last"
   if [ "${HYPERIOS_ALLOW_RAPID_SWITCH:-0}" != "1" ] && [ -r "$_cool_file" ]; then
     _last=$(tr -d ' \t\r\n' < "$_cool_file" 2>/dev/null || true)
@@ -341,8 +341,8 @@ cmd_start() {
       ''|*[!0-9]*) ;;
       *)
         _now=$(date +%s 2>/dev/null || echo 0)
-        if [ "$_now" -gt 0 ] && [ "$_now" -ge "$_last" ] && [ $((_now - _last)) -lt 900 ]; then
-          refuse "takeover cooldown: last takeover was $((_now - _last))s ago; wait $((900 - (_now - _last)))s (RescueParty protection; override HYPERIOS_ALLOW_RAPID_SWITCH=1)"
+        if [ "$_now" -gt 0 ] && [ "$_now" -ge "$_last" ] && [ $((_now - _last)) -lt "$_cooldown_s" ]; then
+          refuse "takeover cooldown: last takeover was $((_now - _last))s ago; wait $((_cooldown_s - (_now - _last)))s (override with HYPERIOS_ALLOW_RAPID_SWITCH=1)"
         fi
         ;;
     esac
