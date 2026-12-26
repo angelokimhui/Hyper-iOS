@@ -1804,6 +1804,7 @@ static int kms_test_only_check(Kms* k) {
 // Panel link protocol
 // ---------------------------------------------------------------------------
 #define PL_MAGIC_FRAME 0x42464449u  // IDFB
+#define PL_MAGIC_RAW 0x46504449u    // IDPF: ask patched iKernel for raw BGRA8 frames
 #define PL_MAGIC_POWER 0x57504449u  // IDPW
 #define PL_MAGIC_TIME 0x4D544449u   // IDTM
 #define PL_MAGIC_TOUCH 0x43544449u  // IDTC
@@ -1832,6 +1833,43 @@ static int read_full(int fd, void* buf, size_t len) {
     }
     if (r == 0) return 0;
     got += (size_t)r;
+  }
+  return 1;
+}
+
+// Receive packed rows straight into a strided mmap framebuffer (no staging copy).
+static int read_full_strided(int fd, uint8_t* dst, size_t row_bytes, uint32_t rows, size_t pitch) {
+  enum { kMaxIov = 256 };
+  struct iovec iov[kMaxIov];
+  uint32_t y = 0;
+  while (y < rows) {
+    int n = 0;
+    while (y < rows && n < kMaxIov) {
+      iov[n].iov_base = dst + (size_t)y * pitch;
+      iov[n].iov_len = row_bytes;
+      n++;
+      y++;
+    }
+    int idx = 0;
+    while (idx < n) {
+      struct msghdr msg;
+      memset(&msg, 0, sizeof msg);
+      msg.msg_iov = &iov[idx];
+      msg.msg_iovlen = (size_t)(n - idx);
+      ssize_t r;
+      do r = recvmsg(fd, &msg, MSG_WAITALL);
+      while (r < 0 && errno == EINTR);
+      if (r <= 0) return 0;
+      size_t left = (size_t)r;
+      while (idx < n && left >= iov[idx].iov_len) {
+        left -= iov[idx].iov_len;
+        idx++;
+      }
+      if (idx < n && left > 0) {
+        iov[idx].iov_base = (uint8_t*)iov[idx].iov_base + left;
+        iov[idx].iov_len -= left;
+      }
+    }
   }
   return 1;
 }
@@ -2333,6 +2371,10 @@ static int tcp_connect(int port, int timeout_ms) {
   for (;;) {
     int s = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (s < 0) return -1;
+    int rcvbuf = 8 * 1024 * 1024;
+    int sndbuf = 1024 * 1024;
+    setsockopt(s, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof rcvbuf);
+    setsockopt(s, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof sndbuf);
     struct sockaddr_in sa;
     memset(&sa, 0, sizeof sa);
     sa.sin_family = AF_INET;
@@ -2566,9 +2608,9 @@ static int run_relay(const char* stage, int port, int connect_timeout_ms) {
       kms.fast_panel = 1;
       kms.fb_w = gw;
       kms.fb_h = gh;
-      kms.fb_format = DRM_FORMAT_ABGR8888;
+      kms.fb_format = DRM_FORMAT_XRGB8888;
       kms.fb_count = 3;
-      fprintf(stderr, "panel: fast panel mode requested (%dx%d -> %dx%d, ABGR8888, 3 buffers, SDE scaler)\n",
+      fprintf(stderr, "panel: fast panel mode requested (%dx%d -> %dx%d, XRGB8888 raw BGRA, 3 buffers, SDE scaler)\n",
               gw, gh, kms.panel_w, kms.panel_h);
     } else {
       fprintf(stderr, "panel: fast panel flag ignored: invalid guest display\n");
@@ -2597,6 +2639,19 @@ static int run_relay(const char* stage, int port, int connect_timeout_ms) {
     return 12;
   }
   fprintf(stderr, "panel: connected to iKernel panel link\n");
+  if (kms.fast_panel) {
+    uint8_t raw_req[16];
+    wr32(raw_req, PL_MAGIC_RAW);
+    wr32(raw_req + 4, 1);
+    wr32(raw_req + 8, 0);
+    wr32(raw_req + 12, 0);
+    if (!write_all(sock, raw_req, sizeof raw_req)) {
+      fprintf(stderr, "panel: fast panel: cannot request raw BGRA frames\n");
+      close(sock);
+      kms_close(&kms);
+      return 12;
+    }
+  }
   signal(SIGPIPE, SIG_IGN);
   signal(SIGTERM, on_signal);
   signal(SIGINT, on_signal);
@@ -2678,12 +2733,20 @@ static int run_relay(const char* stage, int port, int connect_timeout_ms) {
         }
         KmsFb* fb = &kms.fb[idx];
         int same_geom = ((uint32_t)kms.fb_w == a && (uint32_t)kms.fb_h == b);
-        if (same_geom && fb->pitch == (uint32_t)(a * 4u)) {
-          fast_direct++;
+        if (same_geom) {
           uint64_t t_r0 = mono_us();
-          if (!read_full(sock, fb->map, size)) {
-            fprintf(stderr, "panel: panel link closed mid-frame\n");
-            break;
+          if (fb->pitch == (uint32_t)(a * 4u)) {
+            fast_direct++;
+            if (!read_full(sock, fb->map, size)) {
+              fprintf(stderr, "panel: panel link closed mid-frame\n");
+              break;
+            }
+          } else {
+            fast_strided++;
+            if (!read_full_strided(sock, (uint8_t*)fb->map, (size_t)a * 4u, b, fb->pitch)) {
+              fprintf(stderr, "panel: panel link closed mid-frame\n");
+              break;
+            }
           }
           acc_read_us += mono_us() - t_r0;
         } else {
@@ -2700,17 +2763,9 @@ static int run_relay(const char* stage, int port, int connect_timeout_ms) {
           }
           uint64_t t_r1 = mono_us();
           acc_read_us += t_r1 - t_r0;
-          if (same_geom) {
-            fast_strided++;
-            size_t row = (size_t)a * 4u;
-            for (uint32_t y = 0; y < b; y++) {
-              memcpy((uint8_t*)fb->map + (size_t)y * fb->pitch, frame + (size_t)y * row, row);
-            }
-          } else {
-            fast_scaled++;
-            scale_rgba_to_xrgb(frame, (int)a, (int)b, fb->map, kms.fb_w, kms.fb_h,
-                               (int)(fb->pitch / 4u), 0);
-          }
+          fast_scaled++;
+          scale_rgba_to_xrgb(frame, (int)a, (int)b, fb->map, kms.fb_w, kms.fb_h,
+                             (int)(fb->pitch / 4u), 0);
           acc_copy_us += mono_us() - t_r1;
         }
         uint64_t t_f0 = mono_us();

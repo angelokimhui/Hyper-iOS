@@ -18,7 +18,7 @@ hyper-ios-ikernel-<ref>.tar.gz
 
 Optional entries accepted by the installer: `bin/ikernel-gpuhost`, `lib/**`, `share/**`, `LICENSE*`, `SOURCE*`. `runtime.manifest` also pins `fwprep_sha256`; the installer verifies and chmods `bin/fwprep` when present.
 
-Hyper iOS applies one build-time iDroid patch in the workflow: `kernel/hostlink.h` `kMaxFps` is raised from 60 to 120 so the non-zero-copy panel link can pace at 120 Hz (used only when the panel relay is ready for it).
+Hyper iOS applies small build-time iDroid beta patches in the workflow (`patches/ikernel-beta/apply.py`): `kernel/hostlink.h` `kMaxFps` is raised from 60 to 120, and an opt-in `IDPF` panel-link handshake lets the relay consume raw BGRA8 rows directly as XRGB8888 without the panel-link swizzle/full-frame hash, with larger socket buffers and `TCP_NODELAY`. The legacy hosted app path remains swizzled RGBA.
 
 ## Initialize the iOS installation root
 

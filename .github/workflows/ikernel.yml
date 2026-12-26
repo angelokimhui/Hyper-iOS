@@ -78,11 +78,10 @@ jobs:
       - name: Apply Hyper iOS iDroid patches
         run: |
           set -eu
-          cd /tmp/idroid
-          # Hyper iOS non-zero-copy 120 Hz panel link: upstream caps the panel link at 60 fps.
-          sed -i -E 's/inline constexpr int kMaxFps = [0-9]+;/inline constexpr int kMaxFps = 120;/' kernel/hostlink.h
-          grep -q 'inline constexpr int kMaxFps = 120;' kernel/hostlink.h
-          echo "patched kernel/hostlink.h: kMaxFps=120"
+          python3 "$GITHUB_WORKSPACE/patches/ikernel-beta/apply.py" /tmp/idroid
+          grep -q 'inline constexpr int kMaxFps = 120;' /tmp/idroid/kernel/hostlink.h
+          grep -q 'kRawBgraMagic' /tmp/idroid/kernel/hostlink.cpp
+          echo "patched iDroid beta: kMaxFps=120 + raw BGRA panel link"
 
       - name: Build ikernel (arm64 Android)
         run: |
