@@ -93,6 +93,12 @@
 #define DRM_MODE_PAGE_FLIP_EVENT 0x01
 #define DRM_EVENT_FLIP_COMPLETE 0x02
 #define DRM_FORMAT_XRGB8888 0x34325258u
+#define DRM_FORMAT_ABGR8888 0x34324241u
+
+struct hio_drm_event {
+  uint32_t type;
+  uint32_t length;
+};
 
 struct drm_mode_modeinfo {
   uint32_t clock;
@@ -234,6 +240,8 @@ typedef struct {
   uint32_t handle, fb_id, pitch;
   uint64_t size;
   uint32_t* map;
+  int width, height;
+  uint32_t format;
 } KmsFb;
 
 // Demura HFC (hardware frequency/correction) layer: SDM composites the panel's demura
@@ -278,9 +286,19 @@ typedef struct {
   Plane* right;
   int split;
   uint32_t mode_blob;
-  KmsFb fb[2];
+  KmsFb fb[3];
+  int fb_count;
   int front, back;
   int panel_w, panel_h;
+  int fb_w, fb_h;
+  uint32_t fb_format;
+  uint32_t src_split;
+  int include_norm;
+  int fast_panel;
+  int fb_next;
+  int fb_pending[3];
+  int pending_q[4];
+  int pending_n;
   int display_ready;
   uint64_t blend_skip_val;
   int hfc_ready;
@@ -572,11 +590,11 @@ static int caps_key_int(const char* caps, const char* key, int* out) {
   return 0;
 }
 
-static int kms_create_fb(Kms* k, KmsFb* fb) {
+static int kms_create_fb(Kms* k, KmsFb* fb, uint32_t width, uint32_t height, uint32_t format) {
   struct drm_mode_create_dumb cd;
   memset(&cd, 0, sizeof cd);
-  cd.width = (uint32_t)k->panel_w;
-  cd.height = (uint32_t)k->panel_h;
+  cd.width = width;
+  cd.height = height;
   cd.bpp = 32;
   if (xioctl(k->fd, DRM_IOCTL_MODE_CREATE_DUMB, &cd) < 0) {
     fprintf(stderr, "panel: CREATE_DUMB failed: %s\n", strerror(errno));
@@ -598,11 +616,12 @@ static int kms_create_fb(Kms* k, KmsFb* fb) {
   memset(&fbc, 0, sizeof fbc);
   fbc.width = cd.width;
   fbc.height = cd.height;
-  fbc.pixel_format = DRM_FORMAT_XRGB8888;
+  fbc.pixel_format = format;
   fbc.handles[0] = cd.handle;
   fbc.pitches[0] = cd.pitch;
   if (xioctl(k->fd, DRM_IOCTL_MODE_ADDFB2, &fbc) < 0) {
-    fprintf(stderr, "panel: ADDFB2 failed: %s\n", strerror(errno));
+    fprintf(stderr, "panel: ADDFB2 failed (%ux%u fmt=0x%x pitch=%u): %s\n", cd.width, cd.height, format,
+            cd.pitch, strerror(errno));
     munmap(map, cd.size);
     return 0;
   }
@@ -612,6 +631,9 @@ static int kms_create_fb(Kms* k, KmsFb* fb) {
   fb->pitch = cd.pitch;
   fb->size = cd.size;
   fb->map = map;
+  fb->width = (int)cd.width;
+  fb->height = (int)cd.height;
+  fb->format = format;
   return 1;
 }
 
@@ -887,6 +909,12 @@ static int kms_open(Kms* k) {
                  pl.type != DRM_PLANE_TYPE_CURSOR;
     if (usable) k->planes[k->nplanes++] = pl;
   }
+  k->fb_w = k->panel_w;
+  k->fb_h = k->panel_h;
+  k->fb_format = DRM_FORMAT_XRGB8888;
+  k->fb_count = 2;
+  k->src_split = (uint32_t)k->panel_w / 2;
+  k->include_norm = 1;
   return 1;
 }
 
@@ -1229,7 +1257,7 @@ static void kms_close(Kms* k) {
     xioctl(k->fd, DRM_IOCTL_MODE_DESTROYPROPBLOB, &db);
     k->mode_blob = 0;
   }
-  for (int i = 0; i < 2; i++) if (k->fb[i].handle) kms_destroy_fb(k, &k->fb[i]);
+  for (int i = 0; i < 3; i++) if (k->fb[i].handle) kms_destroy_fb(k, &k->fb[i]);
   if (k->hfc_fb.handle) kms_destroy_fb(k, &k->hfc_fb);
   if (k->fd >= 0) close(k->fd);
   k->fd = -1;
@@ -1269,21 +1297,21 @@ static void pl_add(PairList* l, uint32_t prop, uint64_t val) {
   if (l->n < 64) { l->props[l->n] = prop; l->vals[l->n] = val; l->n++; }
 }
 
-static void plane_props_for(Plane* pl, uint32_t crtc, uint32_t fb, uint32_t sx, uint32_t sw, uint32_t dx,
-                            uint32_t dw, uint32_t fb_w, uint32_t fb_h, int normalize, int zpos_right,
-                            PairList* out) {
+static void plane_props_rect(Plane* pl, uint32_t crtc, uint32_t fb,
+                             uint32_t sx, uint32_t sy, uint32_t sw, uint32_t sh,
+                             uint32_t dx, uint32_t dy, uint32_t dw, uint32_t dh,
+                             int normalize, int zpos_right, PairList* out) {
   out->n = 0;
   pl_add(out, pl->fb_prop, fb);
   pl_add(out, pl->crtc_prop, crtc);
   pl_add(out, pl->src_x_prop, (uint64_t)sx << 16);
-  pl_add(out, pl->src_y_prop, 0);
+  pl_add(out, pl->src_y_prop, (uint64_t)sy << 16);
   pl_add(out, pl->src_w_prop, (uint64_t)sw << 16);
-  pl_add(out, pl->src_h_prop, (uint64_t)fb_h << 16);
+  pl_add(out, pl->src_h_prop, (uint64_t)sh << 16);
   pl_add(out, pl->dst_x_prop, dx);
-  pl_add(out, pl->dst_y_prop, 0);
+  pl_add(out, pl->dst_y_prop, dy);
   pl_add(out, pl->dst_w_prop, dw);
-  pl_add(out, pl->dst_h_prop, fb_h);
-  (void)fb_w;
+  pl_add(out, pl->dst_h_prop, dh);
   if (normalize) {
     if (pl->zpos_prop) pl_add(out, pl->zpos_prop, (uint64_t)zpos_right);
     if (pl->alpha_prop) pl_add(out, pl->alpha_prop, pl->alpha_max);
@@ -1291,6 +1319,27 @@ static void plane_props_for(Plane* pl, uint32_t crtc, uint32_t fb, uint32_t sx, 
     if (pl->multirect_prop) pl_add(out, pl->multirect_prop, pl->multirect_none);
     if (pl->rotation_prop) pl_add(out, pl->rotation_prop, pl->rotation_0);
   }
+}
+
+static int append_present_planes(Kms* k, Plane* left, Plane* right, int split, int zpos_right,
+                                 uint32_t fb, uint32_t lsrc, int include_norm, AtomicArrays* a) {
+  PairList pl;
+  if (split && right) {
+    uint32_t half = (uint32_t)k->panel_w / 2;
+    if (lsrc < 1) lsrc = 1;
+    if (lsrc >= (uint32_t)k->fb_w) lsrc = (uint32_t)k->fb_w / 2;
+    plane_props_rect(left, k->crtc, fb, 0, 0, lsrc, (uint32_t)k->fb_h, 0, 0, half,
+                     (uint32_t)k->panel_h, include_norm, 0, &pl);
+    if (!aa_obj(a, left->id, pl.n, pl.props, pl.vals)) return 0;
+    plane_props_rect(right, k->crtc, fb, lsrc, 0, (uint32_t)k->fb_w - lsrc, (uint32_t)k->fb_h,
+                     half, 0, half, (uint32_t)k->panel_h, include_norm, zpos_right, &pl);
+    if (!aa_obj(a, right->id, pl.n, pl.props, pl.vals)) return 0;
+  } else {
+    plane_props_rect(left, k->crtc, fb, 0, 0, (uint32_t)k->fb_w, (uint32_t)k->fb_h, 0, 0,
+                     (uint32_t)k->panel_w, (uint32_t)k->panel_h, 0, 0, &pl);
+    if (!aa_obj(a, left->id, pl.n, pl.props, pl.vals)) return 0;
+  }
+  return 1;
 }
 
 static int is_hfc_plane(Kms* k, Plane* p) {
@@ -1342,8 +1391,9 @@ static int atomic_ioctl(Kms* k, AtomicArrays* a, uint32_t flags) {
 }
 
 // Combined modeset (connector + crtc + planes, disabling other planes bound to our CRTC).
-static int build_combined(Kms* k, Plane* left, Plane* right, int split, int zpos_right, uint32_t fb, uint32_t blob,
-                          int include_cp, AtomicArrays* a) {
+static int build_combined_geom(Kms* k, Plane* left, Plane* right, int split, int zpos_right, uint32_t fb,
+                               uint32_t blob, int include_cp, uint32_t lsrc, int include_norm,
+                               AtomicArrays* a) {
   aa_reset(a);
   uint32_t cp[2]; uint64_t cv[2]; int cn = 0;
   cp[cn] = k->conn_crtc_prop; cv[cn] = k->crtc; cn++;
@@ -1360,19 +1410,7 @@ static int build_combined(Kms* k, Plane* left, Plane* right, int split, int zpos
     }
   }
   if (!aa_obj(a, k->crtc, rn, rp, rv)) return 0;
-  PairList pl;
-  if (split && right) {
-    uint32_t half = (uint32_t)k->panel_w / 2;
-    plane_props_for(left, k->crtc, fb, 0, half, 0, half, (uint32_t)k->panel_w, (uint32_t)k->panel_h, 1, 0, &pl);
-    if (!aa_obj(a, left->id, pl.n, pl.props, pl.vals)) return 0;
-    plane_props_for(right, k->crtc, fb, half, half, half, half, (uint32_t)k->panel_w, (uint32_t)k->panel_h, 1,
-                    zpos_right, &pl);
-    if (!aa_obj(a, right->id, pl.n, pl.props, pl.vals)) return 0;
-  } else {
-    plane_props_for(left, k->crtc, fb, 0, (uint32_t)k->panel_w, 0, (uint32_t)k->panel_w, (uint32_t)k->panel_w,
-                    (uint32_t)k->panel_h, 0, 0, &pl);
-    if (!aa_obj(a, left->id, pl.n, pl.props, pl.vals)) return 0;
-  }
+  if (!append_present_planes(k, left, right, split, zpos_right, fb, lsrc, include_norm, a)) return 0;
   if (!append_hfc_planes(k, a)) return 0;
   for (int i = 0; i < k->nplanes; i++) {
     Plane* o = &k->planes[i];
@@ -1383,6 +1421,12 @@ static int build_combined(Kms* k, Plane* left, Plane* right, int split, int zpos
     if (!aa_obj(a, o->id, 2, p, v)) return 0;
   }
   return 1;
+}
+
+static int build_combined(Kms* k, Plane* left, Plane* right, int split, int zpos_right, uint32_t fb, uint32_t blob,
+                          int include_cp, AtomicArrays* a) {
+  return build_combined_geom(k, left, right, split, zpos_right, fb, blob, include_cp, k->src_split,
+                             k->include_norm, a);
 }
 
 static int build_reset(Kms* k, Plane* left, Plane* right, int split, AtomicArrays* a) {
@@ -1422,22 +1466,10 @@ static int build_mode_only(Kms* k, uint32_t blob, int include_cp, AtomicArrays* 
   return aa_obj(a, k->crtc, rn, rp, rv);
 }
 
-static int build_attach(Kms* k, Plane* left, Plane* right, int split, int zpos_right, uint32_t fb, int include_cp,
-                        AtomicArrays* a) {
+static int build_attach_geom(Kms* k, Plane* left, Plane* right, int split, int zpos_right, uint32_t fb,
+                             int include_cp, uint32_t lsrc, int include_norm, AtomicArrays* a) {
   aa_reset(a);
-  PairList pl;
-  if (split && right) {
-    uint32_t half = (uint32_t)k->panel_w / 2;
-    plane_props_for(left, k->crtc, fb, 0, half, 0, half, (uint32_t)k->panel_w, (uint32_t)k->panel_h, 1, 0, &pl);
-    if (!aa_obj(a, left->id, pl.n, pl.props, pl.vals)) return 0;
-    plane_props_for(right, k->crtc, fb, half, half, half, half, (uint32_t)k->panel_w, (uint32_t)k->panel_h, 1,
-                    zpos_right, &pl);
-    if (!aa_obj(a, right->id, pl.n, pl.props, pl.vals)) return 0;
-  } else {
-    plane_props_for(left, k->crtc, fb, 0, (uint32_t)k->panel_w, 0, (uint32_t)k->panel_w, (uint32_t)k->panel_w,
-                    (uint32_t)k->panel_h, 0, 0, &pl);
-    if (!aa_obj(a, left->id, pl.n, pl.props, pl.vals)) return 0;
-  }
+  if (!append_present_planes(k, left, right, split, zpos_right, fb, lsrc, include_norm, a)) return 0;
   if (!append_hfc_planes(k, a)) return 0;
   // Apply the panel calibration (demura + colour blocks) in the same commit that attaches
   // the skip-blending HFC planes: SDE builds its skip_blend_planes map from this commit first,
@@ -1513,12 +1545,42 @@ static int build_candidates(Kms* k, Candidate* out, int max) {
   return n;
 }
 
+static int geometry_candidates(Kms* k, Candidate* c, uint32_t* lsrcs, int* norms, int max) {
+  int n = 0;
+  if (k->fast_panel && c->split && c->right) {
+    uint32_t base = (uint32_t)k->fb_w / 2;
+    uint32_t up = (base + 1u) & ~1u;
+    uint32_t down = base & ~1u;
+    uint32_t ls[6] = {base, up, down, up, down, base};
+    int ns[6] = {1, 1, 1, 0, 0, 0};
+    for (int i = 0; i < 6 && n < max; i++) {
+      if (ls[i] < 1 || ls[i] >= (uint32_t)k->fb_w) continue;
+      lsrcs[n] = ls[i];
+      norms[n] = ns[i];
+      n++;
+    }
+  } else {
+    uint32_t lsrc = c->split ? (uint32_t)k->fb_w / 2 : 1;
+    if (c->split && (lsrc < 1 || lsrc >= (uint32_t)k->fb_w)) lsrc = 1;
+    lsrcs[n] = lsrc;
+    norms[n] = c->split ? 1 : 0;
+    n++;
+  }
+  return n;
+}
+
 static int kms_modeset(Kms* k) {
   if (xioctl(k->fd, DRM_IOCTL_SET_MASTER, 0) < 0) {
     fprintf(stderr, "panel: SET_MASTER failed: %s (composer/SurfaceFlinger still holds DRM?)\n", strerror(errno));
     return 0;
   }
-  if (!kms_create_fb(k, &k->fb[0]) || !kms_create_fb(k, &k->fb[1])) return 0;
+  for (int fi = 0; fi < k->fb_count; fi++) {
+    if (!kms_create_fb(k, &k->fb[fi], (uint32_t)k->fb_w, (uint32_t)k->fb_h, k->fb_format)) return 0;
+  }
+  if (k->fast_panel) {
+    fprintf(stderr, "panel: fast panel buffers %dx%d fmt=ABGR8888 x%d pitch=%u (SDE hardware scaler)\n",
+            k->fb_w, k->fb_h, k->fb_count, k->fb[0].pitch);
+  }
   struct drm_mode_create_blob cb;
   memset(&cb, 0, sizeof cb);
   cb.data = (uintptr_t)&k->mode;
@@ -1572,52 +1634,74 @@ static int kms_modeset(Kms* k) {
       fprintf(stderr, "panel: mode-only committed\n");
       // Attach main split planes + HFC skip planes + calibration properties in one commit
       // so SDE sees the valid skip_blend_planes map when it applies demura.
-      int cp_mode = k->nsaved_cp > 0;
-      build_attach(k, c.left, c.right, c.split, c.zpos_right, k->fb[0].fb_id, cp_mode, &a);
-      if (atomic_ioctl(k, &a, DRM_MODE_ATOMIC_TEST_ONLY) != 0) {
-        int attach_err = errno;
-        if (cp_mode) {
-          fprintf(stderr, "panel: attach with calib props TEST_ONLY failed: %s; retrying without calibration\n",
-                  strerror(attach_err));
-          cp_mode = 0;
-          build_attach(k, c.left, c.right, c.split, c.zpos_right, k->fb[0].fb_id, 0, &a);
-          if (atomic_ioctl(k, &a, DRM_MODE_ATOMIC_TEST_ONLY) == 0) attach_err = 0;
-        }
-        if (attach_err != 0) {
-          fprintf(stderr, "panel: candidate %s L=%u R=%u zr=%d: attach TEST_ONLY failed: %s\n",
+      uint32_t lsrc_opts[8];
+      int norm_opts[8];
+      int ngeom = geometry_candidates(k, &c, lsrc_opts, norm_opts, 8);
+      for (int gi = 0; gi < ngeom && !committed; gi++) {
+        int cp_mode = k->nsaved_cp > 0;
+        int attach_ok = 0;
+        while (!attach_ok) {
+          build_attach_geom(k, c.left, c.right, c.split, c.zpos_right, k->fb[0].fb_id, cp_mode,
+                            lsrc_opts[gi], norm_opts[gi], &a);
+          errno = 0;
+          if (atomic_ioctl(k, &a, DRM_MODE_ATOMIC_TEST_ONLY) == 0) {
+            attach_ok = 1;
+            break;
+          }
+          int attach_err = errno;
+          if (cp_mode) {
+            fprintf(stderr, "panel: attach with calib props TEST_ONLY failed: %s; retrying without calibration\n",
+                    strerror(attach_err));
+            cp_mode = 0;
+            continue;
+          }
+          fprintf(stderr, "panel: candidate %s L=%u R=%u zr=%d geom=%u/%d: attach TEST_ONLY failed: %s\n",
                   c.split ? "split" : "single", c.left->id, c.right ? c.right->id : 0, c.zpos_right,
-                  strerror(attach_err));
+                  lsrc_opts[gi], norm_opts[gi], strerror(attach_err));
+          break;
+        }
+        if (!attach_ok) continue;
+        if (atomic_ioctl(k, &a, 0) != 0) {
+          fprintf(stderr, "panel: candidate %s L=%u R=%u zr=%d geom=%u/%d: attach commit failed: %s\n",
+                  c.split ? "split" : "single", c.left->id, c.right ? c.right->id : 0, c.zpos_right,
+                  lsrc_opts[gi], norm_opts[gi], strerror(errno));
           continue;
         }
+        fprintf(stderr, "panel: modeset ok (%s L=%u R=%u zr=%d geom=%u/%d calib=%s hfc=%s)\n",
+                c.split ? "split" : "single", c.left->id, c.right ? c.right->id : 0, c.zpos_right,
+                lsrc_opts[gi], norm_opts[gi], cp_mode ? "yes" : "no", k->hfc_ready ? "yes" : "no");
+        k->left = c.left;
+        k->right = c.right;
+        k->split = c.split;
+        k->src_split = lsrc_opts[gi];
+        k->include_norm = norm_opts[gi];
+        committed = 1;
       }
-      if (atomic_ioctl(k, &a, 0) != 0) {
-        fprintf(stderr, "panel: candidate %s L=%u R=%u zr=%d: attach commit failed: %s\n",
-                c.split ? "split" : "single", c.left->id, c.right ? c.right->id : 0, c.zpos_right, strerror(errno));
-        continue;
-      }
-      fprintf(stderr, "panel: modeset ok (%s L=%u R=%u zr=%d calib=%s hfc=%s)\n", c.split ? "split" : "single",
-              c.left->id, c.right ? c.right->id : 0, c.zpos_right, cp_mode ? "yes" : "no",
-              k->hfc_ready ? "yes" : "no");
-      k->left = c.left;
-      k->right = c.right;
-      k->split = c.split;
-      committed = 1;
     }
   }
   if (!committed) {
     // Fallback: combined modeset commit for the preferred candidate(s).
     for (int i = 0; i < nc && !committed; i++) {
       Candidate c = cands[i];
-      for (int cp_mode = k->nsaved_cp > 0 ? 1 : 0; cp_mode >= 0 && !committed; cp_mode--) {
-        build_combined(k, c.left, c.right, c.split, c.zpos_right, k->fb[0].fb_id, k->mode_blob, cp_mode, &a);
-        if (atomic_ioctl(k, &a, DRM_MODE_ATOMIC_TEST_ONLY | DRM_MODE_ATOMIC_ALLOW_MODESET) != 0) continue;
-        if (atomic_ioctl(k, &a, DRM_MODE_ATOMIC_ALLOW_MODESET) != 0) continue;
-        fprintf(stderr, "panel: combined modeset ok (%s L=%u R=%u calib=%s)\n", c.split ? "split" : "single",
-                c.left->id, c.right ? c.right->id : 0, cp_mode ? "yes" : "no");
-        k->left = c.left;
-        k->right = c.right;
-        k->split = c.split;
-        committed = 1;
+      uint32_t lsrc_opts[8];
+      int norm_opts[8];
+      int ngeom = geometry_candidates(k, &c, lsrc_opts, norm_opts, 8);
+      for (int gi = 0; gi < ngeom && !committed; gi++) {
+        for (int cp_mode = k->nsaved_cp > 0 ? 1 : 0; cp_mode >= 0 && !committed; cp_mode--) {
+          build_combined_geom(k, c.left, c.right, c.split, c.zpos_right, k->fb[0].fb_id, k->mode_blob, cp_mode,
+                              lsrc_opts[gi], norm_opts[gi], &a);
+          if (atomic_ioctl(k, &a, DRM_MODE_ATOMIC_TEST_ONLY | DRM_MODE_ATOMIC_ALLOW_MODESET) != 0) continue;
+          if (atomic_ioctl(k, &a, DRM_MODE_ATOMIC_ALLOW_MODESET) != 0) continue;
+          fprintf(stderr, "panel: combined modeset ok (%s L=%u R=%u geom=%u/%d calib=%s)\n",
+                  c.split ? "split" : "single", c.left->id, c.right ? c.right->id : 0,
+                  lsrc_opts[gi], norm_opts[gi], cp_mode ? "yes" : "no");
+          k->left = c.left;
+          k->right = c.right;
+          k->split = c.split;
+          k->src_split = lsrc_opts[gi];
+          k->include_norm = norm_opts[gi];
+          committed = 1;
+        }
       }
     }
   }
@@ -1627,6 +1711,9 @@ static int kms_modeset(Kms* k) {
   }
   k->front = 0;
   k->back = 1;
+  k->fb_next = k->fast_panel ? 1 : 0;
+  k->pending_n = 0;
+  memset(k->fb_pending, 0, sizeof k->fb_pending);
   k->display_ready = 1;
   return 1;
 }
@@ -1634,7 +1721,7 @@ static int kms_modeset(Kms* k) {
 static int kms_test_only_check(Kms* k) {
   // Safe diagnostic: creates a dummy framebuffer and runs only ATOMIC_TEST_ONLY (no SET_MASTER,
   // no commits, no modeset). It never changes what is on screen.
-  if (!kms_create_fb(k, &k->fb[0])) return 1;
+  if (!kms_create_fb(k, &k->fb[0], (uint32_t)k->fb_w, (uint32_t)k->fb_h, k->fb_format)) return 1;
   struct drm_mode_create_blob cb;
   memset(&cb, 0, sizeof cb);
   cb.data = (uintptr_t)&k->mode;
@@ -1735,7 +1822,7 @@ static int write_all(int fd, const void* buf, size_t len) {
 // Scale RGBA frame (src_w x src_h) into the XRGB8888 dumb framebuffer (panel_w x panel_h),
 // preserving the guest aspect ratio (letterboxed/pillarboxed in black when the aspects differ).
 static void scale_rgba_to_xrgb(const uint8_t* src, int src_w, int src_h, uint32_t* dst, int dst_w, int dst_h,
-                               int dst_pitch_px) {
+                               int dst_pitch_px, int swap_rb) {
   if (src_w <= 0 || src_h <= 0 || dst_w <= 0 || dst_h <= 0) return;
   int out_w, out_h;
   if ((uint64_t)src_w * (uint64_t)dst_h >= (uint64_t)dst_w * (uint64_t)src_h) {
@@ -1771,7 +1858,9 @@ static void scale_rgba_to_xrgb(const uint8_t* src, int src_w, int src_h, uint32_
     uint32_t* drow = dst + (size_t)(off_y + y) * (size_t)dst_pitch_px + off_x;
     for (int x = 0; x < out_w; x++) {
       uint32_t in = srow[xmap[x]]; // bytes R,G,B,A in memory
-      drow[x] = ((in & 0x000000FFu) << 16) | (in & 0x0000FF00u) | ((in & 0x00FF0000u) >> 16);
+      drow[x] = swap_rb
+          ? (((in & 0x000000FFu) << 16) | (in & 0x0000FF00u) | ((in & 0x00FF0000u) >> 16))
+          : in;
     }
   }
   free(xmap);
@@ -1802,6 +1891,91 @@ static int kms_flip(Kms* k) {
   k->front = k->back;
   k->back = t;
   return 1;
+}
+
+// Read queued DRM events (nonblocking poll timeout) and retire completed flips in order.
+static int kms_reap_flips(Kms* k, int timeout_ms) {
+  struct pollfd pfd = { .fd = k->fd, .events = POLLIN };
+  int pr;
+  do pr = poll(&pfd, 1, timeout_ms);
+  while (pr < 0 && errno == EINTR);
+  if (pr <= 0 || !(pfd.revents & POLLIN)) return 0;
+  char buf[512];
+  ssize_t n;
+  do n = read(k->fd, buf, sizeof buf);
+  while (n < 0 && errno == EINTR);
+  if (n < (ssize_t)sizeof(struct hio_drm_event)) return 0;
+  int reaped = 0;
+  size_t off = 0;
+  while (off + sizeof(struct hio_drm_event) <= (size_t)n) {
+    struct hio_drm_event ev;
+    memcpy(&ev, buf + off, sizeof ev);
+    if (ev.length < sizeof ev || off + ev.length > (size_t)n) break;
+    if (ev.type == DRM_EVENT_FLIP_COMPLETE && k->pending_n > 0) {
+      int idx = k->pending_q[0];
+      for (int i = 1; i < k->pending_n; i++) k->pending_q[i - 1] = k->pending_q[i];
+      k->pending_n--;
+      if (idx >= 0 && idx < k->fb_count) k->fb_pending[idx] = 0;
+      reaped++;
+    }
+    off += ev.length;
+  }
+  return reaped;
+}
+
+static int kms_acquire_fb(Kms* k) {
+  int idx = k->fb_next;
+  int waited = 0;
+  while (k->fb_pending[idx]) {
+    if (!kms_reap_flips(k, 100)) {
+      waited += 100;
+      if (waited >= 2000) {
+        fprintf(stderr, "panel: fast panel: timed out waiting for a flip event\n");
+        return -1;
+      }
+    }
+  }
+  k->fb_next = (idx + 1) % k->fb_count;
+  return idx;
+}
+
+static int kms_flip_fast(Kms* k, int idx) {
+  uint32_t fb = k->fb[idx].fb_id;
+  AtomicArrays a;
+  aa_reset(&a);
+  if (k->split && k->right) {
+    uint32_t p2[2] = { k->left->fb_prop, k->right->fb_prop };
+    uint64_t v2[2] = { fb, fb };
+    if (!aa_obj(&a, k->left->id, 1, p2, v2)) return 0;
+    if (!aa_obj(&a, k->right->id, 1, p2 + 1, v2 + 1)) return 0;
+  } else {
+    uint32_t p1[1] = { k->left->fb_prop };
+    uint64_t v1[1] = { fb };
+    if (!aa_obj(&a, k->left->id, 1, p1, v1)) return 0;
+  }
+  if (k->pending_n >= 4) {
+    fprintf(stderr, "panel: fast panel flip queue full\n");
+    return 0;
+  }
+  if (atomic_ioctl(k, &a, DRM_MODE_ATOMIC_NONBLOCK | DRM_MODE_PAGE_FLIP_EVENT) < 0) {
+    fprintf(stderr, "panel: fast panel atomic flip failed: %s\n", strerror(errno));
+    return 0;
+  }
+  k->pending_q[k->pending_n++] = idx;
+  k->fb_pending[idx] = 1;
+  return 1;
+}
+
+static void kms_wait_flips(Kms* k) {
+  int waited = 0;
+  while (k->pending_n > 0) {
+    if (kms_reap_flips(k, 100)) {
+      waited = 0;
+      continue;
+    }
+    waited += 100;
+    if (waited >= 1000) break;
+  }
 }
 
 // Backlight: HyperOS stops the panel backlight when display services stop, so a takeover
@@ -2326,11 +2500,48 @@ static int battery_bridge_main(const char* path) {
   return 0;
 }
 
+static void read_guest_display(const char* stage, int* w, int* h) {
+  *w = 1170;
+  *h = 2604;
+  char path[600];
+  snprintf(path, sizeof path, "%s/config/ikernel.conf", stage);
+  FILE* f = fopen(path, "r");
+  if (!f) return;
+  char line[256];
+  while (fgets(line, sizeof line, f)) {
+    if (strncmp(line, "phone_display=", 14) != 0) continue;
+    int pw = 0, ph = 0;
+    if (sscanf(line + 14, "%dx%d", &pw, &ph) == 2 && pw >= 16 && ph >= 16 && pw <= 4096 && ph <= 4096) {
+      *w = pw;
+      *h = ph;
+    }
+    break;
+  }
+  fclose(f);
+}
+
 static int run_relay(const char* stage, int port, int connect_timeout_ms) {
   Kms kms;
   if (!kms_open(&kms)) {
     if (kms.fd >= 0) close(kms.fd);
     return 10;
+  }
+  char fast_path[600];
+  snprintf(fast_path, sizeof fast_path, "%s/logs/hio-fast-panel", stage);
+  if (access(fast_path, F_OK) == 0) {
+    int gw = 0, gh = 0;
+    read_guest_display(stage, &gw, &gh);
+    if (gw >= 16 && gh >= 16 && gw <= 4096 && gh <= 4096) {
+      kms.fast_panel = 1;
+      kms.fb_w = gw;
+      kms.fb_h = gh;
+      kms.fb_format = DRM_FORMAT_ABGR8888;
+      kms.fb_count = 3;
+      fprintf(stderr, "panel: fast panel mode requested (%dx%d -> %dx%d, ABGR8888, 3 buffers, SDE scaler)\n",
+              gw, gh, kms.panel_w, kms.panel_h);
+    } else {
+      fprintf(stderr, "panel: fast panel flag ignored: invalid guest display\n");
+    }
   }
   if (g_hfc.loaded && !kms_setup_hfc(&kms)) {
     fprintf(stderr, "panel: warning: HFC/demura plane setup failed; continuing without demura\n");
@@ -2396,29 +2607,72 @@ static int run_relay(const char* stage, int port, int connect_timeout_ms) {
         rc = 1;
         break;
       }
-      if (size > frame_cap) {
-        uint8_t* nf = realloc(frame, size);
-        if (!nf) { fprintf(stderr, "panel: out of memory for frame\n"); rc = 1; break; }
-        frame = nf;
-        frame_cap = size;
-      }
-      if (!read_full(sock, frame, size)) {
-        fprintf(stderr, "panel: panel link closed mid-frame\n");
-        break;
-      }
-      KmsFb* back = &kms.fb[kms.back];
-      scale_rgba_to_xrgb(frame, (int)a, (int)b, back->map, kms.panel_w, kms.panel_h, (int)(back->pitch / 4u));
-      if (!kms_flip(&kms)) {
-        rc = 13;
-        break;
+      if (!kms.fast_panel) {
+        if (size > frame_cap) {
+          uint8_t* nf = realloc(frame, size);
+          if (!nf) { fprintf(stderr, "panel: out of memory for frame\n"); rc = 1; break; }
+          frame = nf;
+          frame_cap = size;
+        }
+        if (!read_full(sock, frame, size)) {
+          fprintf(stderr, "panel: panel link closed mid-frame\n");
+          break;
+        }
+        KmsFb* back = &kms.fb[kms.back];
+        scale_rgba_to_xrgb(frame, (int)a, (int)b, back->map, kms.panel_w, kms.panel_h,
+                           (int)(back->pitch / 4u), 1);
+        if (!kms_flip(&kms)) {
+          rc = 13;
+          break;
+        }
+      } else {
+        int idx = kms_acquire_fb(&kms);
+        if (idx < 0) {
+          rc = 14;
+          break;
+        }
+        KmsFb* fb = &kms.fb[idx];
+        int same_geom = ((uint32_t)kms.fb_w == a && (uint32_t)kms.fb_h == b);
+        if (same_geom && fb->pitch == (uint32_t)(a * 4u)) {
+          if (!read_full(sock, fb->map, size)) {
+            fprintf(stderr, "panel: panel link closed mid-frame\n");
+            break;
+          }
+        } else {
+          if (size > frame_cap) {
+            uint8_t* nf = realloc(frame, size);
+            if (!nf) { fprintf(stderr, "panel: out of memory for frame\n"); rc = 1; break; }
+            frame = nf;
+            frame_cap = size;
+          }
+          if (!read_full(sock, frame, size)) {
+            fprintf(stderr, "panel: panel link closed mid-frame\n");
+            break;
+          }
+          if (same_geom) {
+            size_t row = (size_t)a * 4u;
+            for (uint32_t y = 0; y < b; y++) {
+              memcpy((uint8_t*)fb->map + (size_t)y * fb->pitch, frame + (size_t)y * row, row);
+            }
+          } else {
+            scale_rgba_to_xrgb(frame, (int)a, (int)b, fb->map, kms.fb_w, kms.fb_h,
+                               (int)(fb->pitch / 4u), 0);
+          }
+        }
+        if (!kms_flip_fast(&kms, idx)) {
+          rc = 15;
+          break;
+        }
       }
       frames++;
       if (frames == 1) {
-        fprintf(stderr, "panel: first frame shown (%ux%u -> %dx%d)\n", a, b, kms.panel_w, kms.panel_h);
+        fprintf(stderr, "panel: first frame shown (%ux%u -> %dx%d%s)\n", a, b, kms.panel_w, kms.panel_h,
+                kms.fast_panel ? " fast-panel" : "");
         int fd = open(ok_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
         if (fd >= 0) { const char* m = "ok\n"; ssize_t ig = write(fd, m, 2); (void)ig; close(fd); }
       } else if (frames % 300 == 0) {
-        fprintf(stderr, "panel: %llu frames shown (seq=%u)\n", (unsigned long long)frames, c);
+        fprintf(stderr, "panel: %llu frames shown (seq=%u%s)\n", (unsigned long long)frames, c,
+                kms.fast_panel ? " fast-panel" : "");
       }
     } else if (magic == PL_MAGIC_POWER) {
       // IDPW: a = panel on, b = refresh Hz, c = CoreBrightness slider + 1 (0 unavailable,
@@ -2453,6 +2707,7 @@ static int run_relay(const char* stage, int port, int connect_timeout_ms) {
   close(sock);
   if (input_started) pthread_join(ithread, NULL);
   free(frame);
+  if (kms.fast_panel) kms_wait_flips(&kms);
   kms_close(&kms);
   return rc;
 }

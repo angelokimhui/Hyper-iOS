@@ -18,6 +18,8 @@ hyper-ios-ikernel-<ref>.tar.gz
 
 Optional entries accepted by the installer: `bin/ikernel-gpuhost`, `lib/**`, `share/**`, `LICENSE*`, `SOURCE*`. `runtime.manifest` also pins `fwprep_sha256`; the installer verifies and chmods `bin/fwprep` when present.
 
+Hyper iOS applies one build-time iDroid patch in the workflow: `kernel/hostlink.h` `kMaxFps` is raised from 60 to 120 so the non-zero-copy panel link can pace at 120 Hz (used only when the panel relay is ready for it).
+
 ## Initialize the iOS installation root
 
 `hyperios-ctl.sh init-image [--reset]` (script `scripts/init-image.sh`) verifies the IPSW cached in the shared Download folder (exact size 11,435,790,353 bytes + SHA-256), runs `runtime/bin/fwprep install -firmware <tmp> -root image/.root.new -ikernel runtime/bin/ikernel -device iPhone14,7 -local-ipsw < IPSW`, checks `.system-volume`, swaps the staged root into `image/root`, and writes `image/manifest.json` with IPSW + runtime provenance. The app's **Initialize iOS** / **Reset** buttons run the same command and stream fwprep progress into the Logs tab.
