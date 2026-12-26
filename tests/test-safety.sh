@@ -422,7 +422,118 @@ out=$(sh "$TKO" version 2>&1); rc=$?
 check_eq "takeover version succeeds" "0" "$rc"
 check_contains "takeover version text" "hyperios-takeover version=" "$out"
 
-# 18. Policy lint passes on the tree.
+# 18. Self-healing cleanup when a crash left takeover markers behind but HyperOS is running.
+cat > "$TMP/getprop-hyperos" <<'EOF'
+#!/bin/sh
+case "$1" in
+  ro.product.model) echo 24129PN74G ;;
+  ro.product.device) echo dada ;;
+  ro.soc.model) echo SM8750 ;;
+  ro.board.platform) echo sun ;;
+  init.svc.zygote) echo running ;;
+  init.svc.surfaceflinger) echo running ;;
+  init.svc.vendor.qti.hardware.display.composer) echo running ;;
+  *) : ;;
+esac
+EOF
+chmod +x "$TMP/getprop-hyperos"
+cat > "$TMP/pidof" <<'EOF'
+#!/bin/sh
+case "$1" in
+  system_server) echo 4242; exit 0 ;;
+  *) exit 1 ;;
+esac
+EOF
+chmod +x "$TMP/pidof"
+MARK_STAGE="$TMP/stage-markers"
+HYPERIOS_STAGE="$MARK_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$CTL" stage >/dev/null 2>&1
+make_stale_markers() {
+  mkdir -p "$MARK_STAGE/logs"
+  printf '0\n' > "$MARK_STAGE/logs/takeover.session"
+  printf '999999\n' > "$MARK_STAGE/logs/takeover.pid"
+  : > "$MARK_STAGE/logs/return.request"
+  printf 'ok\n' > "$MARK_STAGE/logs/display_ok"
+  printf '999998\n' > "$MARK_STAGE/logs/session.pid"
+  : > "$MARK_STAGE/logs/battery.sock"
+  : > "$MARK_STAGE/logs/gpu.sock"
+}
+marker_state() {
+  if [ -e "$MARK_STAGE/logs/$1" ]; then printf present; else printf absent; fi
+}
+make_stale_markers
+out=$(HYPERIOS_GETPROP="$TMP/getprop" HYPERIOS_PIDOF="$TMP/pidof" \
+  HYPERIOS_STAGE="$MARK_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$CTL" check 2>&1); rc=$?
+check_contains "stale markers kept when HyperOS not verified" "check session=info (recorded)" "$out"
+check_eq "stale takeover marker preserved without HyperOS proof" "present" "$(marker_state takeover.session)"
+HYPERIOS_GETPROP="$TMP/getprop-hyperos" HYPERIOS_PIDOF="$TMP/pidof" \
+  HYPERIOS_STAGE="$MARK_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$CTL" check >"$TMP/check-clean.out" 2>&1
+out=$(cat "$TMP/check-clean.out")
+check_contains "check reports clearing stale markers" "check session=info (none; cleared stale session markers — HyperOS verified running)" "$out"
+for f in takeover.session takeover.pid return.request display_ok session.pid battery.sock gpu.sock; do
+  check_eq "check cleared stale $f" "absent" "$(marker_state "$f")"
+done
+
+make_stale_markers
+out=$(HYPERIOS_GETPROP="$TMP/getprop-hyperos" HYPERIOS_PIDOF="$TMP/pidof" \
+  HYPERIOS_STAGE="$MARK_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$TKO" status 2>&1); rc=$?
+check_eq "takeover status self-heals stale markers" "0" "$rc"
+check_contains "takeover status reports cleared stale markers" "takeover=inactive (cleared stale session markers" "$out"
+check_eq "status cleared stale takeover pid" "absent" "$(marker_state takeover.pid)"
+
+make_stale_markers
+out=$(HYPERIOS_GETPROP="$TMP/getprop-hyperos" HYPERIOS_PIDOF="$TMP/pidof" \
+  HYPERIOS_STAGE="$MARK_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$TKO" return 2>&1); rc=$?
+check_eq "takeover return self-heals when HyperOS is already running" "0" "$rc"
+check_contains "takeover return reports verified HyperOS" "takeover=returned (HyperOS verified running; cleared stale session markers)" "$out"
+check_eq "return cleared stale session pid" "absent" "$(marker_state session.pid)"
+
+make_stale_markers
+out=$(HYPERIOS_GETPROP="$TMP/getprop-hyperos" HYPERIOS_PIDOF="$TMP/pidof" \
+  HYPERIOS_STAGE="$MARK_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$CTL" return 2>&1); rc=$?
+check_eq "ctl return self-heals stale takeover markers" "0" "$rc"
+check_contains "ctl return reports cleared stale markers" "cleared stale session markers" "$out"
+check_eq "ctl return cleared stale marker" "absent" "$(marker_state takeover.session)"
+
+make_stale_markers
+out=$(HYPERIOS_GETPROP="$TMP/getprop" HYPERIOS_PIDOF="$TMP/pidof" \
+  HYPERIOS_STAGE="$MARK_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$TKO" status 2>&1); rc=$?
+check_eq "takeover status still reports stale without HyperOS proof" "1" "$rc"
+check_contains "takeover status stale message" "takeover=stale" "$out"
+check_eq "unverified stale marker preserved" "present" "$(marker_state takeover.session)"
+
+make_stale_markers
+cat > "$TMP/hyperios-takeover.sh" <<'EOF'
+#!/bin/sh
+while :; do sleep 1; done
+EOF
+sh "$TMP/hyperios-takeover.sh" &
+LIVE_SUP=$!
+printf '%s\n' "$LIVE_SUP" > "$MARK_STAGE/logs/takeover.pid"
+out=$(HYPERIOS_GETPROP="$TMP/getprop-hyperos" HYPERIOS_PIDOF="$TMP/pidof" \
+  HYPERIOS_STAGE="$MARK_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$TKO" status 2>&1); rc=$?
+check_eq "live supervisor is reported active" "0" "$rc"
+check_contains "live supervisor is never cleared" "takeover=active pid=$LIVE_SUP" "$out"
+check_eq "live supervisor marker preserved" "present" "$(marker_state takeover.session)"
+kill "$LIVE_SUP" 2>/dev/null || true
+wait "$LIVE_SUP" 2>/dev/null || true
+
+make_stale_markers
+cat > "$TMP/ikernel" <<'EOF'
+#!/bin/sh
+while :; do sleep 1; done
+EOF
+sh "$TMP/ikernel" &
+LIVE_IK=$!
+printf '%s\n' "$LIVE_IK" > "$MARK_STAGE/logs/session.pid"
+out=$(HYPERIOS_GETPROP="$TMP/getprop-hyperos" HYPERIOS_PIDOF="$TMP/pidof" \
+  HYPERIOS_STAGE="$MARK_STAGE" HYPERIOS_ALLOW_CUSTOM_STAGE=1 sh "$CTL" check 2>&1)
+check_contains "live hosted session recorded" "check session=info (recorded" "$out"
+check_contains "live hosted session clears only stale takeover markers" "cleared stale session markers" "$out"
+check_eq "live hosted session pid preserved" "present" "$(marker_state session.pid)"
+kill "$LIVE_IK" 2>/dev/null || true
+wait "$LIVE_IK" 2>/dev/null || true
+
+# 19. Policy lint passes on the tree.
 out=$(sh "$ROOT/scripts/check-policy.sh" 2>&1); rc=$?
 check_eq "policy lint passes" "0" "$rc"
 

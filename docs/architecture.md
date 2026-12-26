@@ -178,7 +178,7 @@ Detailed per-subsystem plans and acceptance checks live in [hardware-handoff.md]
 
 ## 7. Safety model
 
-- `scripts/hyperios-ctl.sh` only writes inside the stage; `assert-safe-path` rejects `..`, symlinked stage roots and system/boot/device paths.
+- `scripts/hyperios-ctl.sh` only writes inside the stage; `assert-safe-path` rejects `..`, symlinked stage roots and system/boot/device paths. `check` is read-only except self-healing cleanup of stale takeover/session markers when the recorded supervisor is gone and HyperOS's UI services are verified running; live supervisors and hosted sessions are preserved.
 - `scripts/probe-device.sh` only reads allowlisted props and named paths; it has no write operations or arguments.
 - `scripts/check-policy.sh` scans scripts and app sources for forbidden flash/partition primitives and forbidden manifest permissions, and refuses tracked firmware/binaries.
 - `tests/test-safety.sh` exercises refusals offline. `probe` is sanitised: no serials, IMEI, MAC, account or log content.
@@ -194,5 +194,6 @@ Detailed per-subsystem plans and acceptance checks live in [hardware-handoff.md]
 | Runtime not staged | `check` → runtime/image fail, `verdict=not-ready`; switch exits 3 |
 | Runtime staged while switch disabled | switch exits 4 and tells the user to arm it explicitly |
 | Launcher hangs or crashes | user can run `hyperios-ctl.sh return`; stale pid yields exit 3, unrelated pid is refused |
+| iOS crashes/reboots leaving takeover markers | once HyperOS's `zygote`, `surfaceflinger`, composer and `system_server` are verified running and the recorded supervisor is dead, `check`/`switch`/takeover `status`/`return` automatically remove stale takeover/session markers (`takeover=stale-cleared`/`returned`); if HyperOS is not running, `return` recovers it first; live sessions are never touched |
 | Root disappears on reboot | stage may vanish or remain; nothing assumes persistence and no system state was modified |
 | Another engine requested (XNU/Gunyah/KVM) | unsupported by design; iKernel is the only runtime engine |

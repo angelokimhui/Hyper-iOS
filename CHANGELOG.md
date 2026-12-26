@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Stale takeover/session markers after an iOS crash or reboot:** if the phone restarts while in iOS (supervisor gone, markers left in `/data/local/tmp/hyperios/logs`), the app/scripts no longer stay blocked by a "stale takeover session marker" refusal. `hyperios-ctl.sh check` (run by the app's Check/Switch flow), `switch`, `return`, and `hyperios-takeover.sh status`/`start`/`return` now verify that HyperOS is actually running (`zygote`, `surfaceflinger`, `vendor.qti.hardware.display.composer` running and `system_server` present) and that the recorded takeover supervisor is dead, then remove stale `takeover.session`, `takeover.pid`, `return.request`, `display_ok`, dead `session.pid`, and stale `battery.sock`/`gpu.sock` markers automatically. A live takeover supervisor or live hosted iKernel session is never touched, and if HyperOS is not running `return` still performs full display/framework recovery first. `check` remains read-only except for this self-healing cleanup. Offline tests now cover these cases (168 checks).
+
 ## 0.5.1 — 2026-12-26
 
 ### Fixed (from the first on-device takeover test)

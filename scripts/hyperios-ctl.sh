@@ -21,6 +21,75 @@ export LC_ALL
 say() { printf '%s\n' "$*"; }
 refuse() { printf 'hyperios-ctl: refused: %s\n' "$*" >&2; exit 2; }
 prop_val() { "$GETPROP" "$1" 2>/dev/null || true; }
+
+pidof_test() {
+  _pidof_cmd="${HYPERIOS_PIDOF:-pidof}"
+  command -v "$_pidof_cmd" >/dev/null 2>&1 || return 1
+  "$_pidof_cmd" "$1" >/dev/null 2>&1
+}
+
+takeover_supervisor_alive() {
+  _supfile="$STAGE/logs/takeover.pid"
+  [ -f "$_supfile" ] || return 1
+  _sup=$(tr -d ' \t\r\n' < "$_supfile" 2>/dev/null || true)
+  case "$_sup" in ''|*[!0-9]*) return 1 ;; esac
+  kill -0 "$_sup" 2>/dev/null || return 1
+  [ -r "/proc/$_sup/cmdline" ] || return 1
+  tr '\0' ' ' < "/proc/$_sup/cmdline" 2>/dev/null | grep -q 'hyperios-takeover' || return 1
+  return 0
+}
+
+session_pid_live() {
+  _spfile="$STAGE/logs/session.pid"
+  [ -f "$_spfile" ] || return 1
+  _sp=$(tr -d ' \t\r\n' < "$_spfile" 2>/dev/null || true)
+  case "$_sp" in ''|*[!0-9]*) return 1 ;; esac
+  [ -r "/proc/$_sp/cmdline" ] || return 1
+  tr '\0' ' ' < "/proc/$_sp/cmdline" 2>/dev/null | grep -qE 'hyperios|ikernel' || return 1
+  return 0
+}
+
+# True only when the HyperOS framework and display services are actually back.
+hyperos_ui_running() {
+  [ "$(prop_val init.svc.zygote)" = "running" ] || return 1
+  [ "$(prop_val init.svc.surfaceflinger)" = "running" ] || return 1
+  [ "$(prop_val init.svc.vendor.qti.hardware.display.composer)" = "running" ] || return 1
+  pidof_test system_server || return 1
+  return 0
+}
+
+# Self-heal leftover markers after an iOS crash/reboot or dead supervisor. Never
+# removes anything while the takeover supervisor is alive or while HyperOS is not
+# verifiably running. Sets CLEANED_STALE=1 when something was removed.
+cleanup_stale_session() {
+  CLEANED_STALE=0
+  _ldir="$STAGE/logs"
+  _present=0
+  for _f in takeover.session takeover.pid return.request display_ok session.pid battery.sock gpu.sock; do
+    [ -e "$_ldir/$_f" ] && _present=1
+  done
+  [ "$_present" = 1 ] || return 0
+  if takeover_supervisor_alive; then return 1; fi
+  if ! hyperos_ui_running; then return 1; fi
+  for _f in takeover.session takeover.pid return.request display_ok; do
+    if [ -e "$_ldir/$_f" ]; then
+      rm -f "$_ldir/$_f" 2>/dev/null && CLEANED_STALE=1
+    fi
+  done
+  if ! session_pid_live; then
+    for _f in session.pid battery.sock gpu.sock; do
+      if [ -e "$_ldir/$_f" ]; then
+        rm -f "$_ldir/$_f" 2>/dev/null && CLEANED_STALE=1
+      fi
+    done
+  fi
+  for _f in takeover.session takeover.pid return.request display_ok; do
+    [ -e "$_ldir/$_f" ] && return 1
+  done
+  if [ -e "$_ldir/session.pid" ] && ! session_pid_live; then return 1; fi
+  return 0
+}
+
 read_kb() {
   [ -r "$1" ] || return 0
   awk -v k="$2:" '$1 == k {print $2; exit}' "$1" 2>/dev/null
@@ -165,9 +234,14 @@ cmd_check() {
   fi
 
   if [ -e /dev/udmabuf ]; then _udmabuf=present; else _udmabuf=missing; fi
+  cleanup_stale_session || true
   if [ -e "$STAGE/logs/session.pid" ]; then _session=recorded; else _session=none; fi
   say "check accel=info (/dev/udmabuf=$_udmabuf; iKernel runs in userspace with no hypervisor device)"
-  say "check session=info ($_session)"
+  if [ "${CLEANED_STALE:-0}" = 1 ]; then
+    say "check session=info ($_session; cleared stale session markers — HyperOS verified running)"
+  else
+    say "check session=info ($_session)"
+  fi
   say "policy no_flash=yes no_partition_writes=yes stage_only=yes"
 
   if [ "$_fails" -eq 0 ]; then
@@ -347,7 +421,11 @@ cmd_return() {
     ""|*[!0-9]*) refuse "session pid file is not a numeric pid";;
   esac
   if [ ! -r "/proc/$_pid/cmdline" ]; then
-    say "return=stale (pid $_pid is not running)"
+    if hyperos_ui_running && rm -f "$_pidfile" 2>/dev/null; then
+      say "return=stale (pid $_pid is not running; cleared stale session pid — HyperOS verified running)"
+    else
+      say "return=stale (pid $_pid is not running)"
+    fi
     return 3
   fi
   _cmd=$(tr '\0' ' ' < "/proc/$_pid/cmdline" 2>/dev/null || true)

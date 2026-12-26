@@ -206,6 +206,71 @@ OK_FILE="$STAGE/logs/display_ok"
 LOG_FILE="$STAGE/logs/takeover.log"
 PANEL_LOG="$STAGE/logs/panel.log"
 
+tprop() { "${HYPERIOS_GETPROP:-getprop}" "$1" 2>/dev/null || true; }
+pidof_ok() {
+  _pidof_cmd="${HYPERIOS_PIDOF:-pidof}"
+  command -v "$_pidof_cmd" >/dev/null 2>&1 || return 1
+  "$_pidof_cmd" "$1" >/dev/null 2>&1
+}
+
+takeover_supervisor_alive() {
+  [ -f "$PID_FILE" ] || return 1
+  _sup=$(tr -d ' \t\r\n' < "$PID_FILE" 2>/dev/null || true)
+  case "$_sup" in ''|*[!0-9]*) return 1 ;; esac
+  kill -0 "$_sup" 2>/dev/null || return 1
+  [ -r "/proc/$_sup/cmdline" ] || return 1
+  tr '\0' ' ' < "/proc/$_sup/cmdline" 2>/dev/null | grep -q 'hyperios-takeover' || return 1
+  return 0
+}
+
+session_pid_live() {
+  [ -f "$STAGE/logs/session.pid" ] || return 1
+  _sp=$(tr -d ' \t\r\n' < "$STAGE/logs/session.pid" 2>/dev/null || true)
+  case "$_sp" in ''|*[!0-9]*) return 1 ;; esac
+  [ -r "/proc/$_sp/cmdline" ] || return 1
+  tr '\0' ' ' < "/proc/$_sp/cmdline" 2>/dev/null | grep -qE 'hyperios|ikernel' || return 1
+  return 0
+}
+
+# True only when HyperOS's framework and display services are verifiably running.
+hyperos_ui_running() {
+  [ "$(tprop init.svc.zygote)" = "running" ] || return 1
+  [ "$(tprop init.svc.surfaceflinger)" = "running" ] || return 1
+  [ "$(tprop init.svc.vendor.qti.hardware.display.composer)" = "running" ] || return 1
+  pidof_ok system_server || return 1
+  return 0
+}
+
+# Clear leftover takeover/session markers only when the supervisor is gone and
+# HyperOS is verifiably running (e.g. after a reboot from a crashed iOS session).
+# Sets STALE_CLEARED=1 when a file was removed. Never touches a live session.
+cleanup_stale_session() {
+  STALE_CLEARED=0
+  _present=0
+  for _f in "$SESSION_FILE" "$PID_FILE" "$RETURN_FILE" "$OK_FILE" "$STAGE/logs/session.pid"; do
+    [ -e "$_f" ] && _present=1
+  done
+  [ "$_present" = 1 ] || return 0
+  if takeover_supervisor_alive; then return 1; fi
+  if ! hyperos_ui_running; then return 1; fi
+  for _f in "$SESSION_FILE" "$PID_FILE" "$RETURN_FILE" "$OK_FILE"; do
+    if [ -e "$_f" ]; then
+      rm -f "$_f" 2>/dev/null && STALE_CLEARED=1
+    fi
+  done
+  if ! session_pid_live; then
+    for _f in "$STAGE/logs/session.pid" "$STAGE/logs/battery.sock" "$STAGE/logs/gpu.sock"; do
+      if [ -e "$_f" ]; then
+        rm -f "$_f" 2>/dev/null && STALE_CLEARED=1
+      fi
+    done
+  fi
+  for _f in "$SESSION_FILE" "$PID_FILE"; do
+    [ -e "$_f" ] && return 1
+  done
+  return 0
+}
+
 check_target() {
   _dev=$(getprop ro.product.device 2>/dev/null || true)
   [ "$_dev" = "dada" ] || refuse "this takeover targets Xiaomi 15 (dada); found '${_dev:-unknown}'"
@@ -227,10 +292,14 @@ cmd_start() {
 
   if [ -f "$SESSION_FILE" ] || [ -f "$PID_FILE" ]; then
     _old=$(tr -d ' \t\r\n' < "$PID_FILE" 2>/dev/null || true)
-    if [ -n "$_old" ] && kill -0 "$_old" 2>/dev/null; then
+    if takeover_supervisor_alive; then
       refuse "a takeover session is already active (pid $_old); Return to HyperOS first"
     fi
-    refuse "a stale takeover session marker exists; run hyperios-ctl.sh return first to restore HyperOS"
+    if cleanup_stale_session; then
+      [ "$STALE_CLEARED" = 1 ] && say "takeover=stale-cleared (supervisor gone; HyperOS verified running)"
+    else
+      refuse "a stale takeover session marker exists; run hyperios-ctl.sh return first to restore HyperOS"
+    fi
   fi
   _ik=""
   if [ -r "$STAGE/logs/session.pid" ]; then
@@ -490,6 +559,9 @@ recover_hyperos_ui() {
   echo hyperios-takeover > /sys/power/wake_unlock 2>/dev/null || true
   rm -f "$RETURN_FILE" "$OK_FILE" "$SESSION_FILE" "$PID_FILE" 2>/dev/null || true
   if start_hyperos_ui; then
+    if ! session_pid_live; then
+      rm -f "$STAGE/logs/session.pid" "$STAGE/logs/battery.sock" "$STAGE/logs/gpu.sock" 2>/dev/null || true
+    fi
     say "takeover=returned (HyperOS restored)"
     return 0
   fi
@@ -507,7 +579,7 @@ cmd_return() {
     return 3
   fi
   _sup=$(tr -d ' \t\r\n' < "$PID_FILE" 2>/dev/null || true)
-  if [ -n "$_sup" ] && kill -0 "$_sup" 2>/dev/null; then
+  if takeover_supervisor_alive; then
     : > "$RETURN_FILE" 2>/dev/null || true
     say "takeover=return-requested (pid $_sup; HyperOS is coming back)"
     _i=0
@@ -520,15 +592,24 @@ cmd_return() {
     fi
     return 0
   fi
+  if cleanup_stale_session; then
+    say "takeover=returned (HyperOS verified running; cleared stale session markers)"
+    return 0
+  fi
   recover_hyperos_ui
 }
 
 cmd_status() {
   validate_stage
   _sup=$(tr -d ' \t\r\n' < "$PID_FILE" 2>/dev/null || true)
-  if [ -f "$SESSION_FILE" ] && [ -n "$_sup" ] && kill -0 "$_sup" 2>/dev/null; then
+  if [ -f "$SESSION_FILE" ] && takeover_supervisor_alive; then
     say "takeover=active pid=$_sup first_frame=$([ -f "$OK_FILE" ] && echo yes || echo no)"
   elif [ -f "$SESSION_FILE" ] || [ -f "$PID_FILE" ]; then
+    if cleanup_stale_session; then
+      say "takeover=inactive (cleared stale session markers — HyperOS verified running)"
+      [ -f "$PANEL_LOG" ] && tail -n 5 "$PANEL_LOG" 2>/dev/null
+      return 0
+    fi
     say "takeover=stale (supervisor not running; run hyperios-takeover.sh return)"
     return 1
   else
